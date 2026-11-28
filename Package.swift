@@ -33,7 +33,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/ml-explore/mlx-swift-lm",
-            .upToNextMinor(from: "3.32.3"),
+            .upToNextMinor(from: "3.33.0"),
             traits: []
         ),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.0.0"),
