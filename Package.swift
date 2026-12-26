@@ -97,6 +97,16 @@ let package = Package(
             dependencies: [
                 "AnyEmbeddingModel",
                 .product(
+                    name: "MLXEmbedders",
+                    package: "mlx-swift-lm",
+                    condition: .when(traits: ["MLX"])
+                ),
+                .product(
+                    name: "MLXLMCommon",
+                    package: "mlx-swift-lm",
+                    condition: .when(traits: ["MLX"])
+                ),
+                .product(
                     name: "HuggingFace",
                     package: "swift-huggingface",
                     condition: .when(traits: ["MLX"])

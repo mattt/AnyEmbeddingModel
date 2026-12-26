@@ -21,6 +21,13 @@
     /// but this engine pools their hidden states itself,
     /// and those results haven't been checked against a reference.
     ///
+    /// The pooling method comes from the model's `1_Pooling/config.json`,
+    /// or from its architecture:
+    /// for example, Qwen3 uses the last token.
+    /// If neither gives a method,
+    /// each embedding throws ``EmbeddingError/Kind/unavailable``,
+    /// because a vector from the wrong method looks like a right one.
+    ///
     /// Use a preset, such as ``bgeSmallEnglish``,
     /// to get the dimension and prefixes of a known model:
     ///
@@ -513,7 +520,8 @@
         /// Downloads and loads the model, and checks its ``dimension``.
         ///
         /// - Throws: ``EmbeddingError/Kind/dimensionMismatch``
-        ///   if the model produces vectors of another size than ``dimension``.
+        ///   if the model produces vectors of another size than ``dimension``,
+        ///   or ``EmbeddingError/Kind/unavailable`` if the model's pooling method is unknown.
         public func prewarm() async throws {
             _ = try await embed(["dimension check"], for: .document)
         }
@@ -549,6 +557,9 @@
         /// Returns a vector for each text, and loads the model if it isn't loaded.
         ///
         /// A batch larger than ``maximumBatchSize`` runs in several groups, one after another.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the model's pooling method is unknown,
+        ///   another ``EmbeddingError``, or an error from loading the model.
         public func embed(_ texts: [String], for purpose: EmbeddingPurpose) async throws -> [[Float]] {
             try Vectors.validate(texts)
             guard !texts.isEmpty else { return [] }
@@ -609,7 +620,7 @@
         }
 
         /// Tokenizes, pads, and runs one batch, and pools the hidden states.
-        private static func run(
+        static func run(
             _ inputs: [String],
             maximumTokenCount: Int,
             context: EmbedderModelContext
@@ -641,7 +652,7 @@
             guard let hidden = output.hiddenStates else {
                 throw EmbeddingError.invalidResponse("The model returned no hidden states.")
             }
-            let pooled = pool(hidden, mask: attentionMask, strategy: strategy)
+            let pooled = try pool(hidden, mask: attentionMask, strategy: strategy)
             pooled.eval()
             return (0 ..< tokens.count).map { pooled[$0].asArray(Float.self) }
         }
@@ -652,11 +663,14 @@
         /// which applies a dense layer and `tanh` to the first token.
         /// Sentence Transformers uses the first token's hidden state,
         /// so this function does the same.
-        private static func pool(
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if `strategy` doesn't name a pooling method.
+        ///   A guess would return a vector that has the right size and is wrong.
+        static func pool(
             _ hidden: MLXArray,
             mask: MLXArray,
             strategy: Pooling.Strategy
-        ) -> MLXArray {
+        ) throws(EmbeddingError) -> MLXArray {
             let weights = mask.asType(hidden.dtype).expandedDimensions(axes: [-1])
             switch strategy {
             case .mean:
@@ -669,8 +683,19 @@
                 let counts = sum(mask.asType(.int32), axis: -1)
                 let indices = MLX.maximum(counts - 1, 0).expandedDimensions(axes: [1, 2])
                 return takeAlong(hidden, indices, axis: 1).squeezed(axis: 1)
-            case .cls, .first, .none:
+            case .cls:
                 return hidden[0..., 0, 0...]
+            case .first:
+                // `MLXEmbedders` uses this strategy for a file that enables no mode that it knows.
+                throw .unavailable(
+                    "The model's 1_Pooling/config.json doesn't enable CLS, mean, max, or last-token pooling."
+                )
+            case .none:
+                throw .unavailable(
+                    "The model's pooling method is unknown: "
+                        + "its files have no 1_Pooling/config.json that can be read, "
+                        + "and its architecture doesn't pool each text into one vector."
+                )
             }
         }
     }
