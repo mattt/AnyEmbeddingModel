@@ -26,6 +26,10 @@
 
             /// A plain-text body with the status, and extra response headers.
             case text(status: Int, body: String, headers: [String: String] = [:])
+
+            /// Redirects from each path in `locations` to its value, with the status,
+            /// and vectors of `dimension` elements for any other path.
+            case redirect(status: Int, locations: [String: String], dimension: Int)
         }
 
         /// A request that the server received.
@@ -161,6 +165,15 @@
                 status = code
                 text = body
                 headers = extra
+            case .redirect(let code, let locations, let dimension):
+                if let location = locations[request.path] {
+                    status = code
+                    text = ""
+                    headers = ["Location": location]
+                } else {
+                    status = 200
+                    payload = Self.vectorsPayload(inputs, dimension: dimension)
+                }
             case .echoAuthorization(let code):
                 status = code
                 text = request.headers["authorization"] ?? ""

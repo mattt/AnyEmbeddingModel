@@ -66,5 +66,34 @@
                 #expect(target.requests.isEmpty, "The other origin received a request.")
             }
         }
+
+        /// AsyncHTTPClient returns these redirects instead, because following them sends the body again.
+        @Test("A URL session follows a redirect to the same origin with the key and the body", arguments: [307, 308])
+        func sameOriginRedirect(status: Int) async throws {
+            // The second redirect checks that the key isn't lost after the first one.
+            let locations = ["/v1/embeddings": "/v1/embeddings/", "/v1/embeddings/": "/v2/embeddings"]
+            let server = try MockEmbeddingServer(
+                behavior: .redirect(status: status, locations: locations, dimension: 3)
+            )
+            let url = try await server.start()
+            defer { server.stop() }
+
+            for (apiKey, authorization) in [("sk-redirect-test", "Bearer sk-redirect-test"), ("", nil)] {
+                let earlier = server.requests.count
+                let model = OpenAIEmbeddingModel(
+                    baseURL: url,
+                    apiKey: apiKey,
+                    model: "m",
+                    dimension: 3,
+                    transport: URLSession(configuration: .ephemeral)
+                )
+                let vectors = try await model.embed(["a"], for: .document)
+                #expect(vectors.count == 1)
+                let requests = server.requests.dropFirst(earlier)
+                #expect(requests.map(\.path) == ["/v1/embeddings", "/v1/embeddings/", "/v2/embeddings"])
+                #expect(requests.map { $0.headers["authorization"] } == [authorization, authorization, authorization])
+                #expect(requests.allSatisfy { $0.body["input"] as? [String] == ["a"] })
+            }
+        }
     }
 #endif
