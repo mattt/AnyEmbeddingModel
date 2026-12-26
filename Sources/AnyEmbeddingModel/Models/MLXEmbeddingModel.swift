@@ -24,7 +24,7 @@
     /// or from its architecture:
     /// Qwen3 uses the last token,
     /// and EmbeddingGemma and EmbeddingGemma 2 pool and project each text themselves.
-    /// If neither gives a method,
+    /// If neither gives a method that this engine applies,
     /// each embedding throws ``EmbeddingError/Kind/unavailable``,
     /// because a vector from the wrong method looks like a right one.
     ///
@@ -626,7 +626,8 @@
             context: EmbedderModelContext
         ) throws -> [[Float]] {
             let tokenizer = context.tokenizer
-            let strategy = context.pooling.strategy
+            let usesPooledOutput = poolsText(context.model)
+            let strategy = usesPooledOutput ? .none : try poolingStrategy(for: context)
             let limit = min(maximumTokenCount, context.model.maxPositionEmbeddings ?? .max)
             let tokens = tokenIDs(inputs, limit: limit, tokenizer: tokenizer)
             let length = tokens.map(\.count).max() ?? 0
@@ -650,7 +651,7 @@
                 attentionMask: attentionMask
             )
             let pooled: MLXArray
-            if poolsText(context.model), let vectors = output.pooledOutput {
+            if usesPooledOutput, let vectors = output.pooledOutput {
                 pooled = vectors
             } else {
                 guard let hidden = output.hiddenStates else {
@@ -679,6 +680,44 @@
                 model.parameters().flattened().contains { key, _ in key.hasPrefix("dense.") }
             default:
                 false
+            }
+        }
+
+        /// Returns the strategy that the model's `1_Pooling/config.json` names,
+        /// or the strategy of its architecture if the model doesn't have that file.
+        ///
+        /// `MLXEmbedders` ignores a file that it can't read,
+        /// such as one in the newer of the two formats that Sentence Transformers writes,
+        /// so this function reads the file itself.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable``
+        ///   if the file can't be read or names pooling that this engine doesn't apply.
+        private static func poolingStrategy(
+            for context: EmbedderModelContext
+        ) throws(EmbeddingError) -> Pooling.Strategy {
+            guard case .directory(let directory) = context.configuration.id else {
+                return context.pooling.strategy
+            }
+            let file = directory.appendingPathComponent("1_Pooling/config.json")
+            guard FileManager.default.fileExists(atPath: file.path) else { return context.pooling.strategy }
+            let configuration: SentenceTransformersPooling
+            do {
+                let decoder = JSONDecoder()
+                decoder.allowsJSON5 = true
+                configuration = try decoder.decode(SentenceTransformersPooling.self, from: Data(contentsOf: file))
+            } catch {
+                throw .unavailable("The model's 1_Pooling/config.json can't be read: \(error)")
+            }
+            switch configuration.modes {
+            case ["cls"]: return .cls
+            case ["mean"]: return .mean
+            case ["max"]: return .max
+            case ["lasttoken"]: return .last
+            default:
+                throw .unavailable(
+                    "The model's 1_Pooling/config.json names \(configuration.modes.joined(separator: ", ")), "
+                        + "and this package applies one of cls, mean, max, or lasttoken."
+                )
             }
         }
 
@@ -722,6 +761,44 @@
                         + "and its architecture doesn't pool each text into one vector."
                 )
             }
+        }
+    }
+
+    /// The `1_Pooling/config.json` that Sentence Transformers writes, in either of its formats.
+    private struct SentenceTransformersPooling: Decodable {
+        /// The names of the pooling modes, as the newer format writes them.
+        let modes: [String]
+
+        private struct Key: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        init(from decoder: any Swift.Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            let mode = Key(stringValue: "pooling_mode")
+            if container.contains(mode) {
+                // The value is one name, or a list of names whose results are joined.
+                if let name = try? container.decode(String.self, forKey: mode) {
+                    modes = [name]
+                } else {
+                    modes = try container.decode([String].self, forKey: mode)
+                }
+                return
+            }
+            // The older format has one flag for each mode, such as `pooling_mode_cls_token`.
+            let prefix = "pooling_mode_"
+            let names = ["cls_token": "cls", "mean_tokens": "mean", "max_tokens": "max"]
+            let enabled = try container.allKeys
+                .filter { try $0.stringValue.hasPrefix(prefix) && container.decode(Bool.self, forKey: $0) }
+                .map { String($0.stringValue.dropFirst(prefix.count)) }
+                .map { names[$0] ?? $0 }
+                .sorted()
+            // Sentence Transformers uses the mean if a file names no mode.
+            modes = enabled.isEmpty ? ["mean"] : enabled
         }
     }
 

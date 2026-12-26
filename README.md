@@ -167,7 +167,9 @@ If the branch moves, a new call to `resolving` returns a different identifier.
 The model pools each text as its `1_Pooling/config.json` says.
 Without that file, it uses the pooling that the architecture defines, if any,
 as Qwen3 and EmbeddingGemma do.
-If the pooling method is unknown,
+It reads both formats of the file that Sentence Transformers writes,
+and applies CLS, mean, max, or last-token pooling.
+If the pooling method is unknown or is another one,
 `prewarm()` and `embed` throw `EmbeddingError` with the kind `unavailable`,
 because vectors from the wrong method have the right size and look correct.
 Some converted repositories omit the file.
@@ -176,10 +178,11 @@ or add the original model's file to a local copy and load that directory.
 
 > [!IMPORTANT]
 > Version 0.1.0 used the first token when the pooling method was unknown,
+> it ignored a pooling file in the newer format,
 > and it left out EmbeddingGemma's projection head.
 > EmbeddingGemma's vectors from version 0.1.0 are wrong,
-> and so are those of a model with an unknown pooling method,
-> unless it was trained with first-token pooling.
+> and so are those of a model with an unknown pooling method or an ignored file,
+> unless the pooling that it used was right by chance.
 > Embed those texts again.
 > The four presets still produce the same vectors,
 > but the identifier of every MLX model changed,

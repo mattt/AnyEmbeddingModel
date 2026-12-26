@@ -80,12 +80,24 @@
             )
         }
 
+        /// Returns the vectors of `model`, loaded from a directory with the text of `files`.
+        ///
+        /// - Parameter strategy: The strategy that `MLXEmbedders` chose for the files.
         private func vectors(
             _ model: any MLXEmbedders.EmbeddingModel,
-            strategy: Pooling.Strategy
+            strategy: Pooling.Strategy,
+            files: [String: String] = [:]
         ) throws -> [[Float]] {
+            let manager = FileManager.default
+            let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? manager.removeItem(at: directory) }
+            for (path, text) in files {
+                let file = directory.appendingPathComponent(path)
+                try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: file)
+            }
             let context = EmbedderModelContext(
-                configuration: ModelConfiguration(id: "org/model"),
+                configuration: ModelConfiguration(directory: directory),
                 model: model,
                 tokenizer: ByteTokenizer(),
                 pooling: Pooling(strategy: strategy)
@@ -146,6 +158,49 @@
                 let error = #expect(throws: EmbeddingError.self) { try vectors(model, strategy: .none) }
                 #expect(error?.kind == .unavailable)
             }
+        }
+
+        /// `MLXEmbedders` can't read the newer format,
+        /// so it chooses no strategy for BERT and the last token for Qwen3.
+        @Test(
+            "A pooling file applies in both formats, whatever MLXEmbedders chose",
+            arguments: [
+                (#"{"embedding_dimension": 8, "pooling_mode": "cls", "include_prompt": true}"#, Pooling.Strategy.cls),
+                (#"{"embedding_dimension": 8, "pooling_mode": "mean"}"#, .mean),
+                (#"{"embedding_dimension": 8, "pooling_mode": ["max"]}"#, .max),
+                (#"{"embedding_dimension": 8, "pooling_mode": "lasttoken"}"#, .last),
+                (#"{"word_embedding_dimension": 8, "pooling_mode_cls_token": true}"#, .cls),
+                (#"{"pooling_mode_cls_token": false, "pooling_mode_mean_tokens": true}"#, .mean),
+                (#"{"word_embedding_dimension": 8, "pooling_mode_cls_token": false}"#, .mean),
+                (#"{"word_embedding_dimension": 8, "pooling_mode_max_tokens": true}"#, .max),
+                (#"{"word_embedding_dimension": 8, "pooling_mode_lasttoken": true}"#, .last),
+            ],
+            [Pooling.Strategy.none, .last]
+        )
+        func poolingFile(file: (json: String, expected: Pooling.Strategy), chosen: Pooling.Strategy) throws {
+            let model = try bert()
+            let actual = try vectors(model, strategy: chosen, files: ["1_Pooling/config.json": file.json])
+            let expected = try vectors(model, strategy: file.expected)
+            #expect(actual == expected)
+        }
+
+        @Test(
+            "A pooling file that the package can't apply is an error, even if the architecture has a default",
+            arguments: [
+                #"{"embedding_dimension": 8, "pooling_mode": "weightedmean"}"#,
+                #"{"embedding_dimension": 8, "pooling_mode": ["cls", "mean"]}"#,
+                #"{"word_embedding_dimension": 8, "pooling_mode_mean_sqrt_len_tokens": true}"#,
+                #"{"word_embedding_dimension": 8, "pooling_mode_cls_token": true, "pooling_mode_mean_tokens": true}"#,
+                "not JSON",
+            ]
+        )
+        func unsupportedPoolingFile(json: String) throws {
+            let model = try bert()
+            let error = #expect(throws: EmbeddingError.self) {
+                try vectors(model, strategy: .last, files: ["1_Pooling/config.json": json])
+            }
+            #expect(error?.kind == .unavailable)
+            #expect(error?.message?.contains("1_Pooling/config.json") == true)
         }
 
         @Test("BERT's CLS pooling uses the hidden state and not the pooler's output")
