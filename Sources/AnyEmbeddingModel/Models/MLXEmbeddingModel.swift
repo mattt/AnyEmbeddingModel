@@ -31,6 +31,10 @@
     /// ```
     ///
     /// Copies of a model share one loaded copy of its weights.
+    /// If a task that waits for a load is cancelled, its call throws `CancellationError` at once.
+    /// The download and the load continue, because other callers can share them,
+    /// but with the idle cache limit of ``GPUMemoryConfiguration`` if no other call is active.
+    /// To cancel them too, call ``removeFromCache()``.
     ///
     /// ## Revisions
     ///

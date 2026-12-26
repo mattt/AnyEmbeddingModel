@@ -168,6 +168,9 @@ Copies of a model share one loaded copy of its weights.
 Call `removeFromCache()` to release a model's weights,
 or `MLXEmbeddingModel.removeAllFromCache()` to release every model's weights.
 The next embedding loads them again.
+Cancelling a task that waits for a load ends the wait at once,
+but the download and the load continue, because other callers can share them.
+Remove the model from the cache to cancel its load too.
 
 While a model loads or embeds,
 MLX keeps freed GPU buffers in a cache for reuse, up to a limit.

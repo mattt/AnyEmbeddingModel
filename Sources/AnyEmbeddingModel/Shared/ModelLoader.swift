@@ -103,20 +103,44 @@ final class ModelLoader<Container: Sendable>: Sendable {
     /// even if ``unload()`` abandoned that load in the meantime.
     /// If an abandoned load fails, the caller joins or starts another load,
     /// because the error can come from the cancellation, which the caller didn't ask for.
+    ///
+    /// A cancelled caller throws `CancellationError` at once.
+    /// The load continues, even if no caller waits for it,
+    /// and the loader keeps its value for the next caller.
     func container() async throws -> Container {
         while true {
+            try Task.checkCancellation()
             switch nextStep() {
             case .ready(let container):
                 return container
             case .wait(let task):
                 do {
-                    return try await task.value
+                    return try await Self.value(of: task)
                 } catch {
+                    try Task.checkCancellation()
                     // Only `unload()` cancels a load's task.
-                    guard task.isCancelled, !Task.isCancelled else { throw error }
+                    guard task.isCancelled else { throw error }
                 }
             }
         }
+    }
+
+    /// Waits for a load, and stops waiting when the calling task is cancelled.
+    ///
+    /// Waiting for `Task.value` ends only when that task does,
+    /// so another task waits for it and passes the result to a stream,
+    /// which ends when its reader is cancelled.
+    private static func value(of load: Task<Container, any Error>) async throws -> Container {
+        let (results, continuation) = AsyncThrowingStream<Container, any Error>.makeStream()
+        Task {
+            continuation.yield(with: await load.result)
+            continuation.finish()
+        }
+        for try await container in results {
+            try Task.checkCancellation()
+            return container
+        }
+        throw CancellationError()
     }
 
     /// Returns the loaded value, or the running load, which it starts if there is none.
