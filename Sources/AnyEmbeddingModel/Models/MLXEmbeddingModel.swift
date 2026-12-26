@@ -33,7 +33,7 @@
     /// Copies of a model share one loaded copy of its weights.
     /// If a task that waits for a load is cancelled, its call throws `CancellationError` at once.
     /// The download and the load continue, because other callers can share them,
-    /// but with the idle cache limit of ``GPUMemoryConfiguration`` if no other call is active.
+    /// with the ``gpuMemory`` of the model that started them.
     /// To cancel them too, call ``removeFromCache()``.
     ///
     /// ## Revisions
@@ -525,7 +525,7 @@
         /// Returns the local directory of the model files,
         /// and downloads and loads the model if it isn't loaded.
         public func modelDirectory() async throws -> URL {
-            try await withGPUMemoryScope { try await loader.container().modelDirectory }
+            try await withGPUMemoryScope { try await loadedContainer().modelDirectory }
         }
 
         /// Removes this model's weights from the shared cache and cancels any load in progress.
@@ -561,7 +561,7 @@
             try Vectors.validate(texts)
             guard !texts.isEmpty else { return [] }
             return try await withGPUMemoryScope {
-                let container = try await loader.container()
+                let container = try await loadedContainer()
                 var vectors: [[Float]] = []
                 vectors.reserveCapacity(texts.count)
                 for batch in Vectors.batches(texts, size: maximumBatchSize) {
@@ -582,6 +582,14 @@
             }
         }
 
+        /// Returns the loaded model, and loads it if it isn't loaded.
+        ///
+        /// A load that this call starts has a scope of its own with this model's cache limits,
+        /// because it can outlast the call.
+        private func loadedContainer() async throws -> EmbedderModelContainer {
+            try await loader.container(in: { load in try await withGPUMemoryScope(load) })
+        }
+
         /// Runs `body` with this model's active cache limit,
         /// and restores the idle limit when `body` returns, throws, or is cancelled,
         /// unless another call is still active.
@@ -597,7 +605,7 @@
             for texts: [String],
             purpose: EmbeddingPurpose
         ) async throws -> [[Int]] {
-            let container = try await withGPUMemoryScope { try await loader.container() }
+            let container = try await withGPUMemoryScope { try await loadedContainer() }
             let inputs = texts.map { prefixes.apply(to: $0, for: purpose) }
             let maximumTokenCount = maximumTokenCount
             return await container.perform { context in
@@ -715,7 +723,7 @@
 
     /// Applies MLX's cache limit for the models that are loading or embedding now.
     ///
-    /// Each call that loads or embeds marks a scope active, with its model's configuration,
+    /// Each load, and each call that loads or embeds, marks a scope active, with its model's configuration,
     /// and marks it idle when it ends.
     /// While any scope is active, the limit is the largest active limit of the active scopes;
     /// otherwise it's the largest idle limit of every configuration seen so far.

@@ -118,13 +118,19 @@
         private let result = TestLock<Result<Int, any Error>?>(nil)
         private let task: Task<Void, Never>
 
-        /// - Parameter isCancelled: Whether the caller is cancelled before it calls the loader.
-        init(_ loader: ModelLoader<Int>, isCancelled: Bool = false) {
+        /// - Parameters:
+        ///   - isCancelled: Whether the caller is cancelled before it calls the loader.
+        ///   - scope: What the caller runs a load in, if it starts one.
+        init(
+            _ loader: ModelLoader<Int>,
+            isCancelled: Bool = false,
+            scope: @escaping ModelLoader<Int>.Scope = { try await $0() }
+        ) {
             let result = self.result
             task = Task {
                 if isCancelled { withUnsafeCurrentTask { $0?.cancel() } }
                 do {
-                    let value = try await loader.container()
+                    let value = try await loader.container(in: scope)
                     result.withLock { $0 = .success(value) }
                 } catch {
                     result.withLock { $0 = .failure(error) }
@@ -308,6 +314,32 @@
                 stub.succeed(0)
                 #expect(try await Caller(loader).value() == 0)
                 #expect(stub.started == 1)
+            }
+        }
+
+        @Test("The scope of the caller that starts a load surrounds the load, even after the caller leaves")
+        func loadScope() async throws {
+            try await run {
+                let events = TestLock<[String]>([])
+                let scope: @Sendable (String) -> ModelLoader<Int>.Scope = { name in
+                    { load in
+                        events.withLock { $0.append("\(name) begins") }
+                        defer { events.withLock { $0.append("\(name) ends") } }
+                        return try await load()
+                    }
+                }
+                let first = CancellableCaller(loader, scope: scope("first"))
+                try await stub.waitForStart(1)
+                let second = CancellableCaller(loader, scope: scope("second"))
+                try await waitUntil("the second caller to join") { loader.waiterCount == 2 }
+
+                first.cancel()
+                #expect(try await first.error() is CancellationError)
+                #expect(events.withLock { $0 } == ["first begins"])
+
+                stub.succeed(0)
+                #expect(try await second.error() == nil)
+                #expect(events.withLock { $0 } == ["first begins", "first ends"])
             }
         }
 

@@ -76,6 +76,9 @@ final class ModelLoader<Container: Sendable>: Sendable {
         case wait(Task<Container, any Error>)
     }
 
+    /// Runs a load, with what the caller that starts it needs before and after it.
+    typealias Scope = @Sendable (_ load: @Sendable () async throws -> Container) async throws -> Container
+
     private let load: @Sendable () async throws -> Container
     private let storage = Locked(Storage())
 
@@ -107,10 +110,13 @@ final class ModelLoader<Container: Sendable>: Sendable {
     /// A cancelled caller throws `CancellationError` at once.
     /// The load continues, even if no caller waits for it,
     /// and the loader keeps its value for the next caller.
-    func container() async throws -> Container {
+    ///
+    /// - Parameter scope: A function that runs the load, if this call starts one.
+    ///   It ends when the load does, which can be after this call ends.
+    func container(in scope: @escaping Scope = { try await $0() }) async throws -> Container {
         while true {
             try Task.checkCancellation()
-            switch nextStep() {
+            switch nextStep(scope) {
             case .ready(let container):
                 return container
             case .wait(let task):
@@ -144,7 +150,7 @@ final class ModelLoader<Container: Sendable>: Sendable {
     }
 
     /// Returns the loaded value, or the running load, which it starts if there is none.
-    private func nextStep() -> Step {
+    private func nextStep(_ scope: @escaping Scope) -> Step {
         storage.withLock { storage -> Step in
             if let container = storage.container { return .ready(container) }
             if let task = storage.task {
@@ -157,7 +163,7 @@ final class ModelLoader<Container: Sendable>: Sendable {
             let generation = storage.generation
             let task = Task { [self] in
                 do {
-                    let container = try await load()
+                    let container = try await scope(load)
                     publish(generation) { $0.container = container }
                     return container
                 } catch {
