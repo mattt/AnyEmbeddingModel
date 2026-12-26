@@ -69,6 +69,17 @@
             }
         }
 
+        /// Text Embeddings Inference rejects a request with more than 32 texts by default.
+        @Test("Sends at most 32 texts in one request by default")
+        func defaultBatchSize() async throws {
+            try await withServer(.vectors(dimension: 2)) { server, url in
+                let model = OpenAIEmbeddingModel(baseURL: url, apiKey: "", model: "m", dimension: 2)
+                let vectors = try await model.embed((0 ..< 33).map { "text \($0)" }, for: .document)
+                #expect(vectors.count == 33)
+                #expect(server.requests.map { ($0.body["input"] as? [String])?.count } == [32, 1])
+            }
+        }
+
         @Test("Sends the dimension only when asked")
         func dimensions() async throws {
             try await withServer(.vectors(dimension: 3)) { server, url in

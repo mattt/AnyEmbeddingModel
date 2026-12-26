@@ -100,6 +100,9 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
     ///   - revision: A string that changes ``identifier``
     ///     when the server changes the model behind the same name.
     ///   - maximumBatchSize: The maximum number of texts in one request.
+    ///     The default is 32, the default limit of Text Embeddings Inference,
+    ///     which rejects a larger request.
+    ///     A larger value sends fewer requests to a server that accepts it.
     ///   - transport: How the model sends its requests: by default ``makeDefaultTransport()``.
     public init(
         baseURL: URL = defaultBaseURL,
@@ -109,7 +112,7 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
         requestsDimension: Bool = false,
         prefixes: EmbeddingPrefixes = .none,
         revision: String? = nil,
-        maximumBatchSize: Int = 64,
+        maximumBatchSize: Int = 32,
         transport: any HTTPTransport = makeDefaultTransport()
     ) {
         precondition(dimension > 0, "The dimension must be greater than zero.")
