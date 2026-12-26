@@ -17,13 +17,13 @@
     /// The `bgeSmallEnglish`, `allMiniLM`, and `nomicEmbedText` presets agree to a cosine similarity
     /// of at least 0.99999.
     /// `qwen3Embedding(task:)` is quantized to 4 bits, and it describes its own agreement.
-    /// `MLXEmbedders` can load other architectures,
-    /// but this engine pools their hidden states itself,
-    /// and those results haven't been checked against a reference.
+    /// `MLXEmbedders` can load other models,
+    /// but their results haven't been checked against a reference.
     ///
     /// The pooling method comes from the model's `1_Pooling/config.json`,
     /// or from its architecture:
-    /// for example, Qwen3 uses the last token.
+    /// Qwen3 uses the last token,
+    /// and EmbeddingGemma and EmbeddingGemma 2 pool and project each text themselves.
     /// If neither gives a method,
     /// each embedding throws ``EmbeddingError/Kind/unavailable``,
     /// because a vector from the wrong method looks like a right one.
@@ -418,7 +418,7 @@
                 model: modelId,
                 revision: revision,
                 dimension: dimension,
-                settings: [prefixes.query, prefixes.document, String(maximumTokenCount), "pool-v2"]
+                settings: [prefixes.query, prefixes.document, String(maximumTokenCount), "pool-v3"]
             )
             // A local version is part of the key,
             // so that a new version of a directory loads its new files,
@@ -649,12 +649,37 @@
                 tokenTypeIds: MLXArray.zeros(like: inputIds),
                 attentionMask: attentionMask
             )
-            guard let hidden = output.hiddenStates else {
-                throw EmbeddingError.invalidResponse("The model returned no hidden states.")
+            let pooled: MLXArray
+            if poolsText(context.model), let vectors = output.pooledOutput {
+                pooled = vectors
+            } else {
+                guard let hidden = output.hiddenStates else {
+                    throw EmbeddingError.invalidResponse("The model returned no hidden states.")
+                }
+                pooled = try pool(hidden, mask: attentionMask, strategy: strategy)
             }
-            let pooled = try pool(hidden, mask: attentionMask, strategy: strategy)
             pooled.eval()
             return (0 ..< tokens.count).map { pooled[$0].asArray(Float.self) }
+        }
+
+        /// Returns whether the pooled output of `model` is the vector of each text.
+        ///
+        /// EmbeddingGemma and EmbeddingGemma 2 pool the hidden states
+        /// and pass the result through a projection head,
+        /// so pooling their hidden states gives other vectors.
+        /// `MLXEmbedders` also loads any other Gemma 3 model as `EmbeddingGemma`,
+        /// without a projection head if the weights have none;
+        /// such a model needs a pooling configuration, as other models do.
+        /// The pooled output of a BERT model isn't a sentence embedding.
+        private static func poolsText(_ model: any MLXEmbedders.EmbeddingModel) -> Bool {
+            switch model {
+            case is EmbeddingGemma2:
+                true
+            case let model as EmbeddingGemma:
+                model.parameters().flattened().contains { key, _ in key.hasPrefix("dense.") }
+            default:
+                false
+            }
         }
 
         /// Pools hidden states of shape `[batch, length, dimension]` into `[batch, dimension]`.

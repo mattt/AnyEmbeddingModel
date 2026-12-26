@@ -166,7 +166,7 @@ If the branch moves, a new call to `resolving` returns a different identifier.
 
 The model pools each text as its `1_Pooling/config.json` says.
 Without that file, it uses the pooling that the architecture defines, if any,
-as Qwen3 does.
+as Qwen3 and EmbeddingGemma do.
 If the pooling method is unknown,
 `prewarm()` and `embed` throw `EmbeddingError` with the kind `unavailable`,
 because vectors from the wrong method have the right size and look correct.
@@ -175,9 +175,15 @@ Use a repository that has it,
 or add the original model's file to a local copy and load that directory.
 
 > [!IMPORTANT]
-> Version 0.1.0 used the first token when the pooling method was unknown.
-> Those vectors are wrong unless the model was trained with first-token pooling,
-> so embed the texts again.
+> Version 0.1.0 used the first token when the pooling method was unknown,
+> and it left out EmbeddingGemma's projection head.
+> EmbeddingGemma's vectors from version 0.1.0 are wrong,
+> and so are those of a model with an unknown pooling method,
+> unless it was trained with first-token pooling.
+> Embed those texts again.
+> The four presets still produce the same vectors,
+> but the identifier of every MLX model changed,
+> so a store that compares `identifier` embeds all of its texts again.
 
 Copies of a model share one loaded copy of its weights.
 Call `removeFromCache()` to release a model's weights,

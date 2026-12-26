@@ -55,19 +55,19 @@
         func identifierGoldens() {
             #expect(
                 MLXEmbeddingModel.bgeSmallEnglish.identifier
-                    == "mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad23889b01fd7d"
+                    == "mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad22889b01fbca"
             )
             #expect(
                 MLXEmbeddingModel.allMiniLM.identifier
-                    == "mlx/sentence-transformers%2Fall-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/384/e51e86d76f482409"
+                    == "mlx/sentence-transformers%2Fall-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/384/e51e85d76f482256"
             )
             #expect(
                 MLXEmbeddingModel.nomicEmbedText.identifier
-                    == "mlx/nomic-ai%2Fnomic-embed-text-v1.5/e9b6763023c676ca8431644204f50c2b100d9aab/768/b01ebd07491df7f0"
+                    == "mlx/nomic-ai%2Fnomic-embed-text-v1.5/e9b6763023c676ca8431644204f50c2b100d9aab/768/b01ebe07491df9a3"
             )
             #expect(
                 MLXEmbeddingModel.qwen3Embedding().identifier
-                    == "mlx/mlx-community%2FQwen3-Embedding-0.6B-4bit-DWQ/6c3ae70858513f1a78e9cdca3cae330d9075cd2a/1024/ffbd1da9e469cda1"
+                    == "mlx/mlx-community%2FQwen3-Embedding-0.6B-4bit-DWQ/6c3ae70858513f1a78e9cdca3cae330d9075cd2a/1024/ffbd1ca9e469cbee"
             )
             #expect(
                 MLXEmbeddingModel(
@@ -75,7 +75,7 @@
                     name: "my model",
                     version: "v/1",
                     dimension: 3
-                ).identifier == "mlx/my%20model/v%2F1/3/d681d181ef369d3a"
+                ).identifier == "mlx/my%20model/v%2F1/3/d681d281ef369eed"
             )
         }
 

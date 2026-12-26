@@ -61,7 +61,7 @@ def identifier(engine, model, revision, dimension, settings):
 
 
 def main():
-    pool = "pool-v2"
+    pool = "pool-v3"
     bge = "Represent this sentence for searching relevant passages: "
     cases = {
         "mlx bge-small": (

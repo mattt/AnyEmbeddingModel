@@ -49,14 +49,32 @@
             )
         }
 
-        /// Returns a small Gemma 3 model.
-        private func embeddingGemma() throws -> EmbeddingGemma {
-            EmbeddingGemma(
+        /// Returns a small EmbeddingGemma model, whose projection head comes from its weights.
+        private func embeddingGemma(hasProjection: Bool) throws -> EmbeddingGemma {
+            let model = EmbeddingGemma(
                 try decode(
                     """
                     {"model_type": "gemma3_text", "vocab_size": 32, "hidden_size": 8, "num_hidden_layers": 1,
                      "intermediate_size": 16, "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 4,
                      "query_pre_attn_scalar": 4, "use_bidirectional_attention": true}
+                    """
+                )
+            )
+            if hasProjection {
+                _ = model.sanitize(weights: ["dense.0.weight": MLXArray.zeros([16, 8])])
+            }
+            return model
+        }
+
+        private func embeddingGemma2() throws -> EmbeddingGemma2 {
+            EmbeddingGemma2(
+                try decode(
+                    """
+                    {"model_type": "embedding_gemma2_text", "vocab_size": 32, "hidden_size": 8,
+                     "num_hidden_layers": 1, "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 4,
+                     "intermediate_size": 16, "hidden_size_per_layer_input": 4, "embedding_dim": 8,
+                     "rms_norm_eps": 1e-6, "sliding_window": 8, "layer_types": ["full_attention"],
+                     "rope_parameters": {"full_attention": {"rope_theta": 10000}}}
                     """
                 )
             )
@@ -124,7 +142,7 @@
         @Test("A model without a pooling configuration fails instead of using the first token")
         func missingConfiguration() throws {
             // BERT has pooled output, but it isn't a sentence embedding.
-            for model in [try bert(), try embeddingGemma()] as [any MLXEmbedders.EmbeddingModel] {
+            for model in [try bert(), try embeddingGemma(hasProjection: false)] as [any MLXEmbedders.EmbeddingModel] {
                 let error = #expect(throws: EmbeddingError.self) { try vectors(model, strategy: .none) }
                 #expect(error?.kind == .unavailable)
             }
@@ -139,12 +157,30 @@
             }
         }
 
+        @Test("EmbeddingGemma's vectors pass through its projection head", arguments: [Pooling.Strategy.none, .mean])
+        func embeddingGemmaProjection(strategy: Pooling.Strategy) throws {
+            let model = try embeddingGemma(hasProjection: true)
+            for (text, vector) in zip(texts, try vectors(model, strategy: strategy)) {
+                let pooled = try #require(output(model, text).pooledOutput)
+                expectClose(vector, pooled[0], "\(text)")
+            }
+        }
+
         @Test("A Gemma model without a projection head uses its pooling configuration")
         func gemmaWithoutProjection() throws {
-            let model = try embeddingGemma()
+            let model = try embeddingGemma(hasProjection: false)
             for (text, vector) in zip(texts, try vectors(model, strategy: .mean)) {
                 let hidden = try #require(output(model, text).hiddenStates)
                 expectClose(vector, hidden[0].mean(axis: 0), "\(text)")
+            }
+        }
+
+        @Test("EmbeddingGemma 2 returns the vectors that the model pools")
+        func embeddingGemma2Vectors() throws {
+            let model = try embeddingGemma2()
+            for (text, vector) in zip(texts, try vectors(model, strategy: .none)) {
+                let pooled = try #require(output(model, text).pooledOutput)
+                expectClose(vector, pooled[0], "\(text)")
             }
         }
     }
