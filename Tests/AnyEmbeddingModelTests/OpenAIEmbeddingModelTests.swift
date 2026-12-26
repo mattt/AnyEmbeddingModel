@@ -180,6 +180,33 @@
             }
         }
 
+        @Test(
+            "Withholds the key as the request sent it, when the header changed the key's text",
+            arguments: ["sk-abc123\n", "sk-abc123 ", "sk-abc123\r\n", " sk-abc123", "\tsk-abc123"]
+        )
+        func withholdsSentKey(apiKey: String) async throws {
+            for behavior in [
+                MockEmbeddingServer.Behavior.echoAuthorization(status: 401),
+                .error(status: 401, message: "Incorrect API key provided: sk-abc123"),
+            ] {
+                try await withServer(behavior) { _, url in
+                    let (error, text) = await errorText(model(url, apiKey: apiKey))
+                    #expect(transportFailure(error) == Failure(kind: .httpError, status: 401, body: Self.withheld))
+                    #expect(!text.contains("sk-abc123"))
+                }
+            }
+        }
+
+        @Test("Withholds a key with a line break inside, which the header sends as a space")
+        func withholdsKeyWithLineBreak() async throws {
+            try await withServer(.echoAuthorization(status: 401)) { server, url in
+                let (error, text) = await errorText(model(url, apiKey: "sk-abc\n123"))
+                #expect(server.requests.first?.headers["authorization"] == "Bearer sk-abc 123")
+                #expect(transportFailure(error) == Failure(kind: .httpError, status: 401, body: Self.withheld))
+                #expect(!text.contains("sk-abc 123"))
+            }
+        }
+
         @Test("Withholds an unreadable response that contains the key")
         func withholdsDecodingError() async throws {
             // The response has the wrong type where the decoder expects an array.

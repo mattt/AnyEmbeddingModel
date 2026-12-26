@@ -162,6 +162,18 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
         return vectors
     }
 
+    /// Returns a screen for a key and for the text of it that the `Authorization` field carries.
+    ///
+    /// A header field can't carry every key as it is:
+    /// `HTTPField` replaces a line break with a space and removes spaces at the end.
+    /// A server also ignores the spaces before the key.
+    /// So a key that was read from a file with a line break at its end works,
+    /// and the server knows it, and can echo it, without the line break.
+    private static func screen(apiKey: String, authorization: String) -> CredentialScreen {
+        let sent = authorization.dropFirst("Bearer".count).trimmingCharacters(in: .whitespaces)
+        return CredentialScreen(spellings: [apiKey, sent])
+    }
+
     /// The message in an error when the server's own text might contain the API key.
     static let withheldMessage =
         "The server's response was withheld because it might contain the API key."
@@ -238,7 +250,7 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
         let body = try JSONEncoder().encode(
             Request(model: model, input: inputs, dimensions: requestsDimension ? dimension : nil)
         )
-        let screen = apiKey.isEmpty ? nil : CredentialScreen(credential: apiKey)
+        let screen = fields[.authorization].map { Self.screen(apiKey: apiKey, authorization: $0) }
 
         let data: Data
         do {

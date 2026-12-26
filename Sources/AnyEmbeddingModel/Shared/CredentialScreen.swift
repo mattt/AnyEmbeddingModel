@@ -29,16 +29,26 @@ struct CredentialScreen: Sendable {
     /// The number of decoding passes before the text counts as unclear.
     static let maximumPasses = 8
 
-    /// The forms of the credential to look for, in folded ASCII case.
+    /// The forms of the credentials to look for, in folded ASCII case.
     private let needles: [[UInt8]]
 
-    init(credential: String) {
-        let forms = [
-            credential,
-            credential.precomposedStringWithCanonicalMapping,
-            credential.decomposedStringWithCanonicalMapping,
-        ]
+    /// Creates a screen for a credential.
+    ///
+    /// - Parameter spellings: Every text that a server can know the credential by,
+    ///   such as the key that a caller supplied and the key that a header field carried.
+    init(spellings: [String]) {
+        let forms = spellings.flatMap { spelling in
+            [
+                spelling,
+                spelling.precomposedStringWithCanonicalMapping,
+                spelling.decomposedStringWithCanonicalMapping,
+            ]
+        }
         needles = Array(Set(forms.map { Self.folded(Array($0.utf8)) })).filter { !$0.isEmpty }
+    }
+
+    init(credential: String) {
+        self.init(spellings: [credential])
     }
 
     /// Returns whether `bytes` can be shown without disclosing the credential,
