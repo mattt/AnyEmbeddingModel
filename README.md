@@ -178,6 +178,15 @@ and keeps the idle limit small;
 `removeFromCache()` also clears the cache when no model is loading or embedding,
 unless the configuration says not to.
 
+MLX has one cache and one limit for the whole process.
+This package replaces a limit that your app or another package set,
+and doesn't restore it.
+If you also run MLX in other code, such as AnyLanguageModel's `MLXLanguageModel`,
+an embedding that ends during a generation leaves the generation with the idle limit,
+and MLX then reuses fewer buffers.
+To avoid this, pass `.unconstrained`,
+or a configuration whose two limits match the limit that the other code uses.
+
 To load files from disk, use `init(directory:name:version:dimension:)`.
 Change `version` whenever the files change,
 and do not change files while that version is in use.

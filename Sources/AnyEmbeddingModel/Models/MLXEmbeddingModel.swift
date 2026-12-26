@@ -65,6 +65,25 @@
         ///
         /// This type has the same shape as `MLXLanguageModel.GPUMemoryConfiguration`
         /// in AnyLanguageModel.
+        ///
+        /// MLX has one cache and one limit, `MLX.Memory.cacheLimit`, for the whole process.
+        /// The models in this package set that limit when a load or an embedding starts and ends,
+        /// even while other code runs MLX.
+        /// They replace a value that your app or another package set, and they don't restore it.
+        /// For example, under ``automatic``, an embedding that ends
+        /// while AnyLanguageModel's `MLXLanguageModel` generates text
+        /// leaves the generation with the idle limit of 50 MB,
+        /// so MLX reuses fewer buffers.
+        /// The results don't change.
+        /// If ``clearCacheOnEviction`` is `true`,
+        /// removing a model from the cache frees the cached buffers of the whole process.
+        ///
+        /// The idle limit is the largest ``idleCacheLimit``
+        /// of every configuration that a model has used in the process.
+        ///
+        /// If other code in the process uses MLX,
+        /// give every model ``unconstrained``,
+        /// or a configuration whose two limits are the one that the other code uses.
         public struct GPUMemoryConfiguration: Sendable, Hashable {
             /// The cache limit, in bytes, while at least one model loads or embeds.
             public var activeCacheLimit: Int
