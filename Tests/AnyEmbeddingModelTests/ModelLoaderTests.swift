@@ -185,6 +185,31 @@
             }
         }
 
+        @Test("A caller that wasn't cancelled gets a value when unloading cancels its load")
+        func unloadCancelsLoad() async throws {
+            // The first two loads end only when they are cancelled, as a download does.
+            let started = TestLock(0)
+            let loader = ModelLoader<Int> {
+                let index = started.withLock { count in
+                    defer { count += 1 }
+                    return count
+                }
+                if index < 2 { try await Task.sleep(for: .seconds(60)) }
+                return index
+            }
+            let callers = (0 ..< 3).map { _ in Caller(loader) }
+            for count in 1 ... 2 {
+                try await waitUntil("load \(count) to start") { started.withLock { $0 } == count }
+                try await waitUntil("the callers to join") { loader.waiterCount == 3 }
+                loader.unload()
+            }
+            for caller in callers {
+                #expect(try await caller.value() == 2)
+            }
+            #expect(started.withLock { $0 } == 3)
+            #expect(loader.state == .loaded)
+        }
+
         @Test("An abandoned failure doesn't report a failure or erase a newer load")
         func abandonedFailure() async throws {
             try await run {
@@ -192,13 +217,15 @@
                 loader.unload()
                 let current = try await join(1, load: 1)
 
+                // The error can come from the cancellation, so the caller joins the current load.
                 stub.fail(0)
-                #expect(try await abandoned[0].failed())
+                try await waitUntil("the abandoned caller to join") { loader.waiterCount == 2 }
                 #expect(loader.state == .notLoaded)
 
                 // A new caller joins the current load and doesn't start a third.
-                let joined = try await join(1, load: 1, alreadyJoined: 1)
+                let joined = try await join(1, load: 1, alreadyJoined: 2)
                 stub.succeed(1)
+                #expect(try await abandoned[0].value() == 1)
                 #expect(try await current[0].value() == 1)
                 #expect(try await joined[0].value() == 1)
                 #expect(stub.started == 2)

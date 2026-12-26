@@ -99,10 +99,29 @@ final class ModelLoader<Container: Sendable>: Sendable {
     /// Returns the loaded value, and starts one load if none is running.
     ///
     /// Callers that arrive during a load wait for that load.
-    /// A caller receives the result of the load that it waited for,
+    /// A caller receives the value of the load that it waited for,
     /// even if ``unload()`` abandoned that load in the meantime.
+    /// If an abandoned load fails, the caller joins or starts another load,
+    /// because the error can come from the cancellation, which the caller didn't ask for.
     func container() async throws -> Container {
-        let step = storage.withLock { storage -> Step in
+        while true {
+            switch nextStep() {
+            case .ready(let container):
+                return container
+            case .wait(let task):
+                do {
+                    return try await task.value
+                } catch {
+                    // Only `unload()` cancels a load's task.
+                    guard task.isCancelled, !Task.isCancelled else { throw error }
+                }
+            }
+        }
+    }
+
+    /// Returns the loaded value, or the running load, which it starts if there is none.
+    private func nextStep() -> Step {
+        storage.withLock { storage -> Step in
             if let container = storage.container { return .ready(container) }
             if let task = storage.task {
                 storage.waiters += 1
@@ -126,15 +145,12 @@ final class ModelLoader<Container: Sendable>: Sendable {
             storage.task = task
             return .wait(task)
         }
-        switch step {
-        case .ready(let container): return container
-        case .wait(let task): return try await task.value
-        }
     }
 
-    /// Abandons any running load and releases the value.
+    /// Cancels and abandons any running load, and releases the value.
     ///
-    /// The next call to ``container()`` starts a new load.
+    /// The next call to ``container()`` starts a new load,
+    /// and so does a caller whose load ends with an error because of the cancellation.
     func unload() {
         storage.withLock { storage in
             storage.generation &+= 1

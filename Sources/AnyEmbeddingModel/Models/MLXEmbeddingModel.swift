@@ -528,9 +528,12 @@
         ///
         /// The removal applies to every copy of this model,
         /// including copies that exist already.
-        /// A caller that is waiting for a load still receives that load's result,
-        /// but the result isn't cached.
-        /// The next embedding loads the weights again.
+        /// A caller that is waiting for a load still receives a model:
+        /// if the load ends before the cancellation stops it,
+        /// the caller receives that load's result, which isn't cached;
+        /// otherwise, the caller loads the weights again, and that result is cached.
+        /// To stop a caller, cancel its task.
+        /// The next embedding also loads the weights again.
         public func removeFromCache() async {
             loader.unload()
             GPUMemoryManager.shared.evictIfSafe()
@@ -541,6 +544,7 @@
         ///
         /// Models that exist already observe the removal,
         /// and their next embedding loads the weights again.
+        /// So does an embedding that is waiting for a load that this method cancels.
         public static func removeAllFromCache() async {
             LoaderRegistry.unloadAll()
             GPUMemoryManager.shared.evictIfSafe()
