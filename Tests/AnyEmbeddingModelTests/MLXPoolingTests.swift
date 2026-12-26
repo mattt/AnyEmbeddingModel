@@ -7,14 +7,18 @@
 
     @testable import AnyEmbeddingModel
 
-    /// A tokenizer that makes one token from each byte.
+    /// A tokenizer that makes one token from each byte, and can add a token at each end.
     private struct ByteTokenizer: MLXLMCommon.Tokenizer {
+        var startToken: Int? = nil
+        var endToken: Int? = nil
         let bosToken: String? = nil
         let eosToken: String? = nil
         let unknownToken: String? = nil
 
         func encode(text: String, addSpecialTokens: Bool) -> [Int] {
-            text.utf8.map { Int($0) % 31 + 1 }
+            let tokens = text.utf8.map { Int($0) % 30 + 1 }
+            guard addSpecialTokens else { return tokens }
+            return [startToken].compactMap { $0 } + tokens + [endToken].compactMap { $0 }
         }
 
         func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String { "" }
@@ -86,7 +90,10 @@
         private func vectors(
             _ model: any MLXEmbedders.EmbeddingModel,
             strategy: Pooling.Strategy,
-            files: [String: String] = [:]
+            files: [String: String] = [:],
+            prefix: String = "",
+            tokenizer: ByteTokenizer = ByteTokenizer(),
+            maximumTokenCount: Int = 32
         ) throws -> [[Float]] {
             let manager = FileManager.default
             let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -99,15 +106,24 @@
             let context = EmbedderModelContext(
                 configuration: ModelConfiguration(directory: directory),
                 model: model,
-                tokenizer: ByteTokenizer(),
+                tokenizer: tokenizer,
                 pooling: Pooling(strategy: strategy)
             )
-            return try MLXEmbeddingModel.run(texts, maximumTokenCount: 32, context: context)
+            return try MLXEmbeddingModel.run(
+                texts.map { prefix + $0 },
+                prefix: prefix,
+                maximumTokenCount: maximumTokenCount,
+                context: context
+            )
         }
 
         /// Runs the model on one text, without padding.
-        private func output(_ model: any MLXEmbedders.EmbeddingModel, _ text: String) -> EmbeddingModelOutput {
-            let tokens = ByteTokenizer().encode(text: text, addSpecialTokens: true)
+        private func output(
+            _ model: any MLXEmbedders.EmbeddingModel,
+            _ text: String,
+            tokenizer: ByteTokenizer = ByteTokenizer()
+        ) -> EmbeddingModelOutput {
+            let tokens = tokenizer.encode(text: text, addSpecialTokens: true)
             let ids = MLXArray(tokens.map(Int32.init), [1, tokens.count])
             return model(
                 ids,
@@ -201,6 +217,92 @@
             }
             #expect(error?.kind == .unavailable)
             #expect(error?.message?.contains("1_Pooling/config.json") == true)
+        }
+
+        @Test("Each supported strategy leaves the excluded tokens and padding out")
+        func strategiesWithoutPrompt() throws {
+            // The first token of each text is excluded, and the last token of the first text is padding.
+            let hidden = MLXArray(
+                [70, 70, 1, 8, 3, 2, 90, 90, 80, 80, 1, 2, 3, 4, 8, 0] as [Float],
+                [2, 4, 2]
+            )
+            let mask = MLXArray([1, 1, 1, 0, 1, 1, 1, 1] as [Int32], [2, 4])
+            let expected: [(Pooling.Strategy, [Float])] = [
+                (.cls, [1, 8, 1, 2]),
+                (.mean, [2, 5, 4, 2]),
+                (.max, [3, 8, 8, 4]),
+                (.last, [3, 2, 8, 0]),
+            ]
+            for (strategy, values) in expected {
+                let pooled = try MLXEmbeddingModel.pool(hidden, mask: mask, strategy: strategy, excluding: 1)
+                #expect(pooled.asArray(Float.self) == values, "\(strategy)")
+            }
+        }
+
+        @Test("A prompt's tokens include the start token and not the end token")
+        func promptTokenCount() throws {
+            let cases: [(ByteTokenizer, limit: Int, count: Int)] = [
+                (ByteTokenizer(), 32, 3),
+                (ByteTokenizer(startToken: 31), 32, 4),
+                (ByteTokenizer(endToken: 31), 32, 3),
+                (ByteTokenizer(startToken: 31, endToken: 31), 32, 4),
+                (ByteTokenizer(startToken: 31, endToken: 31), 4, 3),
+            ]
+            for (tokenizer, limit, count) in cases {
+                let actual = try MLXEmbeddingModel.promptTokenCount("q: ", limit: limit, tokenizer: tokenizer)
+                #expect(actual == count, "\(tokenizer), limit \(limit)")
+            }
+        }
+
+        private func file(includesPrompt: Bool) -> [String: String] {
+            [
+                "1_Pooling/config.json":
+                    #"{"embedding_dimension": 8, "pooling_mode": "mean", "include_prompt": \#(includesPrompt)}"#
+            ]
+        }
+
+        @Test("The prefix is pooled only if the file includes the prompt", arguments: [true, false])
+        func includePrompt(includesPrompt: Bool) throws {
+            let model = try bert()
+            let tokenizer = ByteTokenizer(startToken: 31, endToken: 31)
+            let actual = try vectors(
+                model,
+                strategy: .mean,
+                files: file(includesPrompt: includesPrompt),
+                prefix: "q: ",
+                tokenizer: tokenizer
+            )
+            for (text, vector) in zip(texts, actual) {
+                let hidden = try #require(output(model, "q: " + text, tokenizer: tokenizer).hiddenStates)
+                let pooled = hidden[0, (includesPrompt ? 0 : 4)...]
+                expectClose(vector, pooled.mean(axis: 0), "\(text)")
+            }
+        }
+
+        @Test("Without a prefix, a file that leaves the prompt out changes nothing")
+        func excludedPromptWithoutPrefix() throws {
+            let model = try bert()
+            let actual = try vectors(model, strategy: .mean, files: file(includesPrompt: false))
+            #expect(try vectors(model, strategy: .mean) == actual)
+        }
+
+        @Test("A prompt that can't be left out of the pooling is an error")
+        func promptThatCannotBeExcluded() throws {
+            let files = file(includesPrompt: false)
+            // The model pools the whole text itself.
+            let gemma = try embeddingGemma(hasProjection: true)
+            let pooledByModel = #expect(throws: EmbeddingError.self) {
+                try vectors(gemma, strategy: .mean, files: files, prefix: "q: ")
+            }
+            #expect(pooledByModel?.kind == .unavailable)
+            _ = try vectors(gemma, strategy: .mean, files: files)
+
+            // The prefix fills the limit.
+            let model = try bert()
+            let noTokens = #expect(throws: EmbeddingError.self) {
+                try vectors(model, strategy: .mean, files: files, prefix: "query: ", maximumTokenCount: 4)
+            }
+            #expect(noTokens?.kind == .unavailable)
         }
 
         @Test("BERT's CLS pooling uses the hidden state and not the pooler's output")
