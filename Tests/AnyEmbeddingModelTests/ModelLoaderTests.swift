@@ -113,6 +113,41 @@
         }
     }
 
+    /// A caller of a loader that a test can cancel.
+    private final class CancellableCaller: Sendable {
+        private let result = TestLock<Result<Int, any Error>?>(nil)
+        private let task: Task<Void, Never>
+
+        /// - Parameters:
+        ///   - isCancelled: Whether the caller is cancelled before it calls the loader.
+        ///   - scope: What the caller runs a load in, if it starts one.
+        init(
+            _ loader: ModelLoader<Int>,
+            isCancelled: Bool = false,
+            scope: @escaping ModelLoader<Int>.Scope = { try await $0() }
+        ) {
+            let result = self.result
+            task = Task {
+                if isCancelled { withUnsafeCurrentTask { $0?.cancel() } }
+                do {
+                    let value = try await loader.container(in: scope)
+                    result.withLock { $0 = .success(value) }
+                } catch {
+                    result.withLock { $0 = .failure(error) }
+                }
+            }
+        }
+
+        func cancel() { task.cancel() }
+
+        /// Returns the error that the caller received, or `nil` if it received a value.
+        func error() async throws -> (any Error)? {
+            try await waitUntil("a cancelled caller to finish") { result.withLock { $0 != nil } }
+            if case .failure(let error) = result.withLock({ $0 }) { return error }
+            return nil
+        }
+    }
+
     @Suite("ModelLoader")
     struct ModelLoaderTests {
         private let stub: StubLoad
@@ -185,6 +220,31 @@
             }
         }
 
+        @Test("A caller that wasn't cancelled gets a value when unloading cancels its load")
+        func unloadCancelsLoad() async throws {
+            // The first two loads end only when they are cancelled, as a download does.
+            let started = TestLock(0)
+            let loader = ModelLoader<Int> {
+                let index = started.withLock { count in
+                    defer { count += 1 }
+                    return count
+                }
+                if index < 2 { try await Task.sleep(for: .seconds(60)) }
+                return index
+            }
+            let callers = (0 ..< 3).map { _ in Caller(loader) }
+            for count in 1 ... 2 {
+                try await waitUntil("load \(count) to start") { started.withLock { $0 } == count }
+                try await waitUntil("the callers to join") { loader.waiterCount == 3 }
+                loader.unload()
+            }
+            for caller in callers {
+                #expect(try await caller.value() == 2)
+            }
+            #expect(started.withLock { $0 } == 3)
+            #expect(loader.state == .loaded)
+        }
+
         @Test("An abandoned failure doesn't report a failure or erase a newer load")
         func abandonedFailure() async throws {
             try await run {
@@ -192,13 +252,15 @@
                 loader.unload()
                 let current = try await join(1, load: 1)
 
+                // The error can come from the cancellation, so the caller joins the current load.
                 stub.fail(0)
-                #expect(try await abandoned[0].failed())
+                try await waitUntil("the abandoned caller to join") { loader.waiterCount == 2 }
                 #expect(loader.state == .notLoaded)
 
                 // A new caller joins the current load and doesn't start a third.
-                let joined = try await join(1, load: 1, alreadyJoined: 1)
+                let joined = try await join(1, load: 1, alreadyJoined: 2)
                 stub.succeed(1)
+                #expect(try await abandoned[0].value() == 1)
                 #expect(try await current[0].value() == 1)
                 #expect(try await joined[0].value() == 1)
                 #expect(stub.started == 2)
@@ -220,6 +282,74 @@
                 #expect(try await abandoned[0].value() == 0)
                 #expect(try await Caller(loader).value() == 1)
                 #expect(stub.started == 2)
+            }
+        }
+
+        @Test("A cancelled caller stops waiting at once, and the load continues for the others")
+        func cancelledCaller() async throws {
+            try await run {
+                let others = try await join(1)
+                let cancelled = CancellableCaller(loader)
+                try await waitUntil("the second caller to join") { loader.waiterCount == 2 }
+
+                cancelled.cancel()
+                #expect(try await cancelled.error() is CancellationError)
+                #expect(loader.state == .notLoaded)
+
+                stub.succeed(0)
+                #expect(try await others[0].value() == 0)
+                #expect(stub.started == 1)
+                #expect(loader.state == .loaded)
+            }
+        }
+
+        @Test("A load that every caller left still ends, and the next caller uses its value")
+        func loadWithoutCallers() async throws {
+            try await run {
+                let cancelled = CancellableCaller(loader)
+                try await stub.waitForStart(1)
+                cancelled.cancel()
+                #expect(try await cancelled.error() is CancellationError)
+
+                stub.succeed(0)
+                #expect(try await Caller(loader).value() == 0)
+                #expect(stub.started == 1)
+            }
+        }
+
+        @Test("The scope of the caller that starts a load surrounds the load, even after the caller leaves")
+        func loadScope() async throws {
+            try await run {
+                let events = TestLock<[String]>([])
+                let scope: @Sendable (String) -> ModelLoader<Int>.Scope = { name in
+                    { load in
+                        events.withLock { $0.append("\(name) begins") }
+                        defer { events.withLock { $0.append("\(name) ends") } }
+                        return try await load()
+                    }
+                }
+                let first = CancellableCaller(loader, scope: scope("first"))
+                try await stub.waitForStart(1)
+                let second = CancellableCaller(loader, scope: scope("second"))
+                try await waitUntil("the second caller to join") { loader.waiterCount == 2 }
+
+                first.cancel()
+                #expect(try await first.error() is CancellationError)
+                #expect(events.withLock { $0 } == ["first begins"])
+
+                stub.succeed(0)
+                #expect(try await second.error() == nil)
+                #expect(events.withLock { $0 } == ["first begins", "first ends"])
+            }
+        }
+
+        @Test("A caller that is already cancelled starts no load")
+        func cancelledBeforeLoad() async throws {
+            try await run {
+                let cancelled = CancellableCaller(loader, isCancelled: true)
+                let error = try await cancelled.error()
+                #expect(error is CancellationError)
+                #expect(stub.started == 0)
             }
         }
 

@@ -43,7 +43,7 @@ public protocol EmbeddingModel: Sendable {
     /// An identifier is ASCII text with five fields, separated by slashes:
     /// the engine, the model, the revision, the dimension, and a fingerprint of the other settings.
     /// For example:
-    /// `mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad23889b01fd7d`.
+    /// `mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad22889b01fbca`.
     /// Each field is the percent-encoding of its UTF-8 bytes,
     /// and a revision of `-` means that the model has none.
     /// The fingerprint is a 64-bit hash,

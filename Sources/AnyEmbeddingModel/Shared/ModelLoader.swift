@@ -76,6 +76,9 @@ final class ModelLoader<Container: Sendable>: Sendable {
         case wait(Task<Container, any Error>)
     }
 
+    /// Runs a load, with what the caller that starts it needs before and after it.
+    typealias Scope = @Sendable (_ load: @Sendable () async throws -> Container) async throws -> Container
+
     private let load: @Sendable () async throws -> Container
     private let storage = Locked(Storage())
 
@@ -99,10 +102,56 @@ final class ModelLoader<Container: Sendable>: Sendable {
     /// Returns the loaded value, and starts one load if none is running.
     ///
     /// Callers that arrive during a load wait for that load.
-    /// A caller receives the result of the load that it waited for,
+    /// A caller receives the value of the load that it waited for,
     /// even if ``unload()`` abandoned that load in the meantime.
-    func container() async throws -> Container {
-        let step = storage.withLock { storage -> Step in
+    /// If an abandoned load fails, the caller joins or starts another load,
+    /// because the error can come from the cancellation, which the caller didn't ask for.
+    ///
+    /// A cancelled caller throws `CancellationError` at once.
+    /// The load continues, even if no caller waits for it,
+    /// and the loader keeps its value for the next caller.
+    ///
+    /// - Parameter scope: A function that runs the load, if this call starts one.
+    ///   It ends when the load does, which can be after this call ends.
+    func container(in scope: @escaping Scope = { try await $0() }) async throws -> Container {
+        while true {
+            try Task.checkCancellation()
+            switch nextStep(scope) {
+            case .ready(let container):
+                return container
+            case .wait(let task):
+                do {
+                    return try await Self.value(of: task)
+                } catch {
+                    try Task.checkCancellation()
+                    // Only `unload()` cancels a load's task.
+                    guard task.isCancelled else { throw error }
+                }
+            }
+        }
+    }
+
+    /// Waits for a load, and stops waiting when the calling task is cancelled.
+    ///
+    /// Waiting for `Task.value` ends only when that task does,
+    /// so another task waits for it and passes the result to a stream,
+    /// which ends when its reader is cancelled.
+    private static func value(of load: Task<Container, any Error>) async throws -> Container {
+        let (results, continuation) = AsyncThrowingStream<Container, any Error>.makeStream()
+        Task {
+            continuation.yield(with: await load.result)
+            continuation.finish()
+        }
+        for try await container in results {
+            try Task.checkCancellation()
+            return container
+        }
+        throw CancellationError()
+    }
+
+    /// Returns the loaded value, or the running load, which it starts if there is none.
+    private func nextStep(_ scope: @escaping Scope) -> Step {
+        storage.withLock { storage -> Step in
             if let container = storage.container { return .ready(container) }
             if let task = storage.task {
                 storage.waiters += 1
@@ -114,7 +163,7 @@ final class ModelLoader<Container: Sendable>: Sendable {
             let generation = storage.generation
             let task = Task { [self] in
                 do {
-                    let container = try await load()
+                    let container = try await scope(load)
                     publish(generation) { $0.container = container }
                     return container
                 } catch {
@@ -126,15 +175,12 @@ final class ModelLoader<Container: Sendable>: Sendable {
             storage.task = task
             return .wait(task)
         }
-        switch step {
-        case .ready(let container): return container
-        case .wait(let task): return try await task.value
-        }
     }
 
-    /// Abandons any running load and releases the value.
+    /// Cancels and abandons any running load, and releases the value.
     ///
-    /// The next call to ``container()`` starts a new load.
+    /// The next call to ``container()`` starts a new load,
+    /// and so does a caller whose load ends with an error because of the cancellation.
     func unload() {
         storage.withLock { storage in
             storage.generation &+= 1

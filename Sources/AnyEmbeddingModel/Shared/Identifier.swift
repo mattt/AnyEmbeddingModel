@@ -32,7 +32,7 @@
 /// and they can produce different vectors.
 ///
 /// For example:
-/// `mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad23889b01fd7d`.
+/// `mlx/BAAI%2Fbge-small-en-v1.5/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/384/17ad22889b01fbca`.
 enum Identifier {
     /// The field for a model with no revision.
     ///
