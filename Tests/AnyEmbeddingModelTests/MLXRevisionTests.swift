@@ -603,6 +603,12 @@
             }
             for model in models { await model.removeFromCache() }
             let manager = GPUMemoryManager.shared
+            // A load can outlast the cancelled call that started it.
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(10))
+            while manager.activeScopeCount(for: configuration) > 0, clock.now < deadline {
+                await Task.yield()
+            }
             #expect(manager.activeScopeCount(for: configuration) == 0)
             #expect(manager.appliedLimit != nil)
         }

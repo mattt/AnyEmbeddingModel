@@ -300,6 +300,9 @@
 
         /// Loads the model, and checks that it is an embedding model with ``dimension`` elements.
         ///
+        /// If the calling task is cancelled, this method throws `CancellationError` at once,
+        /// but the load continues and keeps the model in the cache.
+        ///
         /// - Throws: ``LlamaEmbeddingModelError`` if the file can't be loaded
         ///   or isn't an embedding model,
         ///   ``EmbeddingError/Kind/dimensionMismatch``

@@ -109,7 +109,8 @@ import HTTPTypes
     /// as FoundationNetworking can't send requests at once through one session:
     /// this session's delegate isn't used there.
     ///
-    /// It follows a redirect only to the same scheme, host, and port.
+    /// It follows a redirect only to the same scheme, host, and port,
+    /// and it keeps the `Authorization` header if the redirect keeps the request's method.
     /// For a redirect to another origin,
     /// it passes the redirect response to the response handler and sends nothing more,
     /// whatever the session's own delegate would decide.
@@ -289,6 +290,10 @@ import HTTPTypes
         ///
         /// A task's own delegate receives this message before the session's delegate,
         /// so a session's delegate can't send a request to another origin.
+        ///
+        /// On Apple platforms, a URL session removes `Authorization` from a redirected request,
+        /// so this method puts back the value that the first request had.
+        /// It leaves a redirect that changes the method, such as a 303, as the session made it.
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
@@ -296,12 +301,18 @@ import HTTPTypes
             newRequest request: URLRequest,
             completionHandler: @escaping @Sendable (URLRequest?) -> Void
         ) {
-            guard let original = task.originalRequest?.url, let target = request.url,
-                haveSameOrigin(original, target)
+            guard let original = task.originalRequest, let originalURL = original.url, let target = request.url,
+                haveSameOrigin(originalURL, target)
             else {
                 // The redirect response becomes the task's response.
                 completionHandler(nil)
                 return
+            }
+            var request = request
+            if request.httpMethod == original.httpMethod,
+                let authorization = original.value(forHTTPHeaderField: "Authorization")
+            {
+                request.setValue(authorization, forHTTPHeaderField: "Authorization")
             }
             completionHandler(request)
         }

@@ -192,6 +192,9 @@ Copies of a model share one loaded copy of its weights.
 Call `removeFromCache()` to release a model's weights,
 or `MLXEmbeddingModel.removeAllFromCache()` to release every model's weights.
 The next embedding loads them again.
+Cancelling a task that waits for a load ends the wait at once,
+but the download and the load continue, because other callers can share them.
+Remove the model from the cache to cancel its load too.
 
 While a model loads or embeds,
 MLX keeps freed GPU buffers in a cache for reuse, up to a limit.
@@ -201,6 +204,15 @@ and keeps the idle limit small;
 `.unconstrained` leaves the cache effectively unlimited.
 `removeFromCache()` also clears the cache when no model is loading or embedding,
 unless the configuration says not to.
+
+MLX has one cache and one limit for the whole process.
+This package replaces a limit that your app or another package set,
+and doesn't restore it.
+If you also run MLX in other code, such as AnyLanguageModel's `MLXLanguageModel`,
+an embedding that ends during a generation leaves the generation with the idle limit,
+and MLX then reuses fewer buffers.
+To avoid this, pass `.unconstrained`,
+or a configuration whose two limits match the limit that the other code uses.
 
 To load files from disk, use `init(directory:name:version:dimension:)`.
 Change `version` whenever the files change,

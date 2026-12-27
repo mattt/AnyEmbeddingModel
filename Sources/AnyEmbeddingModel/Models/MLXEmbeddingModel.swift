@@ -38,6 +38,10 @@
     /// ```
     ///
     /// Copies of a model share one loaded copy of its weights.
+    /// If a task that waits for a load is cancelled, its call throws `CancellationError` at once.
+    /// The download and the load continue, because other callers can share them,
+    /// with the ``gpuMemory`` of the model that started them.
+    /// To cancel them too, call ``removeFromCache()``.
     ///
     /// ## Revisions
     ///
@@ -72,6 +76,25 @@
         ///
         /// This type has the same shape as `MLXLanguageModel.GPUMemoryConfiguration`
         /// in AnyLanguageModel.
+        ///
+        /// MLX has one cache and one limit, `MLX.Memory.cacheLimit`, for the whole process.
+        /// The models in this package set that limit when a load or an embedding starts and ends,
+        /// even while other code runs MLX.
+        /// They replace a value that your app or another package set, and they don't restore it.
+        /// For example, under ``automatic``, an embedding that ends
+        /// while AnyLanguageModel's `MLXLanguageModel` generates text
+        /// leaves the generation with the idle limit of 50 MB,
+        /// so MLX reuses fewer buffers.
+        /// The results don't change.
+        /// If ``clearCacheOnEviction`` is `true`,
+        /// removing a model from the cache frees the cached buffers of the whole process.
+        ///
+        /// The idle limit is the largest ``idleCacheLimit``
+        /// of every configuration that a model has used in the process.
+        ///
+        /// If other code in the process uses MLX,
+        /// give every model ``unconstrained``,
+        /// or a configuration whose two limits are the one that the other code uses.
         public struct GPUMemoryConfiguration: Sendable, Hashable {
             /// The cache limit, in bytes, while at least one model loads or embeds.
             public var activeCacheLimit: Int
@@ -529,16 +552,19 @@
         /// Returns the local directory of the model files,
         /// and downloads and loads the model if it isn't loaded.
         public func modelDirectory() async throws -> URL {
-            try await withGPUMemoryScope { try await loader.container().modelDirectory }
+            try await withGPUMemoryScope { try await loadedContainer().modelDirectory }
         }
 
         /// Removes this model's weights from the shared cache and cancels any load in progress.
         ///
         /// The removal applies to every copy of this model,
         /// including copies that exist already.
-        /// A caller that is waiting for a load still receives that load's result,
-        /// but the result isn't cached.
-        /// The next embedding loads the weights again.
+        /// A caller that is waiting for a load still receives a model:
+        /// if the load ends before the cancellation stops it,
+        /// the caller receives that load's result, which isn't cached;
+        /// otherwise, the caller loads the weights again, and that result is cached.
+        /// To stop a caller, cancel its task.
+        /// The next embedding also loads the weights again.
         public func removeFromCache() async {
             loader.unload()
             GPUMemoryManager.shared.evictIfSafe()
@@ -549,6 +575,7 @@
         ///
         /// Models that exist already observe the removal,
         /// and their next embedding loads the weights again.
+        /// So does an embedding that is waiting for a load that this method cancels.
         public static func removeAllFromCache() async {
             LoaderRegistry.unloadAll()
             GPUMemoryManager.shared.evictIfSafe()
@@ -564,7 +591,7 @@
             try Vectors.validate(texts)
             guard !texts.isEmpty else { return [] }
             return try await withGPUMemoryScope {
-                let container = try await loader.container()
+                let container = try await loadedContainer()
                 var vectors: [[Float]] = []
                 vectors.reserveCapacity(texts.count)
                 for batch in Vectors.batches(texts, size: maximumBatchSize) {
@@ -585,6 +612,14 @@
             }
         }
 
+        /// Returns the loaded model, and loads it if it isn't loaded.
+        ///
+        /// A load that this call starts has a scope of its own with this model's cache limits,
+        /// because it can outlast the call.
+        private func loadedContainer() async throws -> EmbedderModelContainer {
+            try await loader.container(in: { load in try await withGPUMemoryScope(load) })
+        }
+
         /// Runs `body` with this model's active cache limit,
         /// and restores the idle limit when `body` returns, throws, or is cancelled,
         /// unless another call is still active.
@@ -600,7 +635,7 @@
             for texts: [String],
             purpose: EmbeddingPurpose
         ) async throws -> [[Int]] {
-            let container = try await withGPUMemoryScope { try await loader.container() }
+            let container = try await withGPUMemoryScope { try await loadedContainer() }
             let inputs = texts.map { prefixes.apply(to: $0, for: purpose) }
             let maximumTokenCount = maximumTokenCount
             return await container.perform { context in
@@ -834,7 +869,7 @@
 
     /// Applies MLX's cache limit for the models that are loading or embedding now.
     ///
-    /// Each call that loads or embeds marks a scope active, with its model's configuration,
+    /// Each load, and each call that loads or embeds, marks a scope active, with its model's configuration,
     /// and marks it idle when it ends.
     /// While any scope is active, the limit is the largest active limit of the active scopes;
     /// otherwise it's the largest idle limit of every configuration seen so far.
