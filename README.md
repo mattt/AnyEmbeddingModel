@@ -169,6 +169,9 @@ Without that file, it uses the pooling that the architecture defines, if any,
 as Qwen3 and EmbeddingGemma do.
 It reads both formats of the file that Sentence Transformers writes,
 and applies CLS, mean, max, or last-token pooling.
+If the file has `include_prompt: false`,
+the pooling leaves out the tokens of the prefix and the start token,
+as Sentence Transformers does.
 If the pooling method is unknown or is another one,
 `prewarm()` and `embed` throw `EmbeddingError` with the kind `unavailable`,
 because vectors from the wrong method have the right size and look correct.
@@ -178,7 +181,7 @@ or add the original model's file to a local copy and load that directory.
 
 > [!IMPORTANT]
 > Version 0.1.0 used the first token when the pooling method was unknown,
-> it ignored a pooling file in the newer format,
+> it ignored a pooling file in the newer format and the `include_prompt` setting,
 > and it left out EmbeddingGemma's projection head.
 > EmbeddingGemma's vectors from version 0.1.0 are wrong,
 > and so are those of a model with an unknown pooling method or an ignored file,
