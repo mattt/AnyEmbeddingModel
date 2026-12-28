@@ -371,6 +371,16 @@ By default, `makeDefaultTransport()` returns a `URLSession`,
 or an AsyncHTTPClient client when the `AsyncHTTPClient` trait is enabled.
 Pass `transport:` to use another `URLSession`, an `HTTPClient`,
 or your own type that conforms to `HTTPTransport`.
+The package's `URLSession` transport keeps each request and its response out of URL caches,
+also when you pass a session that has one,
+so the API key and the texts don't reach the cache's file on disk.
+AnyEmbeddingModel 0.1.0 and earlier could store them, and an update doesn't remove those entries.
+To remove them, call `URLCache.shared.removeAllCachedResponses()` once,
+and do the same with the cache of a session that you passed.
+The call returns before the entries are gone, so the app must keep running for a few seconds after it.
+A command-line tool can instead delete the complete folder
+`~/Library/Caches/<bundle identifier or process name>`,
+as larger answers are in `fsCachedData` and the key is usually in `Cache.db-wal`.
 A transport must not follow a redirect that changes the scheme, host, or port.
 The package's `URLSession` transport, and the AsyncHTTPClient client
 that `makeDefaultTransport()` returns, follow no such redirect:

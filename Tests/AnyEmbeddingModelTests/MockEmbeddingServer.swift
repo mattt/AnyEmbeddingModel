@@ -26,6 +26,12 @@
 
             /// A plain-text body with the status, and extra response headers.
             case text(status: Int, body: String, headers: [String: String] = [:])
+
+            /// An event stream with this data, sent in chunks.
+            case stream(data: String)
+
+            /// A redirect to `location` for a path that starts with `/v1`, and `next` for any other path.
+            indirect case redirectThen(status: Int, location: String, next: Behavior)
         }
 
         /// A request that the server received.
@@ -138,9 +144,14 @@
         }
 
         private func respond(to request: Received, on connection: NWConnection) {
-            let behavior = lock.withLock {
+            var behavior = lock.withLock {
                 received.append(request)
                 return self.behavior
+            }
+            if case .redirectThen(let status, let location, let next) = behavior {
+                behavior =
+                    request.path.hasPrefix("/v1")
+                    ? .text(status: status, body: "", headers: ["Location": location]) : next
             }
             let inputs = request.body["input"] as? [String] ?? []
             let status: Int
@@ -148,6 +159,19 @@
             var text: String?
             var headers: [String: String] = [:]
             switch behavior {
+            case .redirectThen:
+                preconditionFailure("A redirect leads to another redirect.")
+            case .stream(let data):
+                let chunks = ["data: \(data)\n\n", "data: [DONE]\n\n", ""]
+                let body = chunks.map { "\(String($0.utf8.count, radix: 16))\r\n\($0)\r\n" }.joined()
+                let head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    + "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                connection.send(
+                    content: Data((head + body).utf8),
+                    completion: .contentProcessed { _ in connection.cancel() }
+                )
+                return
             case .vectors(let dimension):
                 status = 200
                 payload = Self.vectorsPayload(inputs, dimension: dimension)
