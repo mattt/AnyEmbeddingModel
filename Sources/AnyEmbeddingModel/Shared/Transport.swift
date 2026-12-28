@@ -35,6 +35,8 @@ public protocol HTTPTransport: Sendable {
     /// - It doesn't follow a redirect that changes the scheme, the host, or the port.
     ///   It passes the redirect response to `responseHandler` instead,
     ///   or throws without calling it.
+    /// - It keeps requests and responses out of URL caches,
+    ///   for example by using a `URLSession` whose configuration has no `urlCache`.
     ///
     /// The package's `URLSession` transport keeps every part of this contract.
     /// AsyncHTTPClient's `HTTPClient` follows redirects as its own configuration says,
