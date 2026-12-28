@@ -43,7 +43,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.1.0")
+    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.1.1")
 ]
 ```
 
@@ -61,7 +61,7 @@ Each trait adds a feature and its dependencies:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyEmbeddingModel.git",
-    from: "0.1.0",
+    from: "0.1.1",
     traits: ["MLX"]
 )
 ```
@@ -180,12 +180,12 @@ Use a repository that has it,
 or add the original model's file to a local copy and load that directory.
 
 > [!IMPORTANT]
-> Version 0.1.0 used the first token when the pooling method was unknown,
-> it ignored a pooling file in the newer format and the `include_prompt` setting,
-> and it left out EmbeddingGemma's projection head.
-> EmbeddingGemma's vectors from version 0.1.0 are wrong,
+> Versions 0.1.0 and 0.1.1 used the first token when the pooling method was unknown,
+> they ignored a pooling file in the newer format and the `include_prompt` setting,
+> and they left out EmbeddingGemma's projection head.
+> EmbeddingGemma's vectors from those versions are wrong,
 > and so are those of a model with an unknown pooling method or an ignored file,
-> unless the pooling that it used was right by chance.
+> unless the pooling that they used was right by chance.
 > Embed those texts again.
 > The four presets still produce the same vectors,
 > but the identifier of every MLX model changed,
