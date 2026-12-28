@@ -179,8 +179,8 @@ func haveSameOrigin(_ first: URL, _ second: URL) -> Bool {
     }
 #else
     /// The transport a remote model sends its requests with unless it's given another:
-    /// a URL session with the default configuration.
+    /// a URL session with the default configuration, but without a URL cache.
     public func makeDefaultTransport() -> any HTTPTransport {
-        URLSession(configuration: .default)
+        URLSession.makeWithoutCache()
     }
 #endif
