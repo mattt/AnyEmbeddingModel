@@ -420,6 +420,8 @@ The call returns before the entries are gone, so the app must keep running for a
 A command-line tool can instead delete the complete folder
 `~/Library/Caches/<bundle identifier or process name>`,
 as larger answers are in `fsCachedData` and the key is usually in `Cache.db-wal`.
+A transport that you write and that calls `URLSession` itself must keep requests out of its URL cache,
+for example with a session whose configuration has no `urlCache`.
 A transport must not follow a redirect that changes the scheme, host, or port.
 The package's `URLSession` transport, and the AsyncHTTPClient client
 that `makeDefaultTransport()` returns, follow no such redirect:
