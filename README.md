@@ -43,7 +43,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.1.0")
+    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.1.1")
 ]
 ```
 
@@ -61,7 +61,7 @@ Each trait adds a feature and its dependencies:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyEmbeddingModel.git",
-    from: "0.1.0",
+    from: "0.1.1",
     traits: ["MLX"]
 )
 ```
