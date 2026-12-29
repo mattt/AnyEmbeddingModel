@@ -718,8 +718,11 @@
                 }
                 pooled = try pool(hidden, mask: attentionMask, strategy: strategy, excluding: excludedCount)
             }
-            pooled.eval()
-            return (0 ..< tokens.count).map { pooled[$0].asArray(Float.self) }
+            // Indexing `pooled` makes a new lazy array, and reading it waits for another evaluation,
+            // so read the whole batch at once. `asArray` returns the rows in order, without gaps.
+            let values = pooled.asArray(Float.self)
+            let size = values.count / tokens.count
+            return (0 ..< tokens.count).map { Array(values[$0 * size ..< ($0 + 1) * size]) }
         }
 
         /// Returns whether the pooled output of `model` is the vector of each text.
