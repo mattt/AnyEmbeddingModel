@@ -86,7 +86,7 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
     ///     The parameter is an autoclosure,
     ///     so the model evaluates the expression again, once for each request,
     ///     and an expression that calls a function can return a new key after a rotation.
-    ///     An empty key sends no `Authorization` header.
+    ///     A key that is empty, or has only spaces and line breaks, sends no `Authorization` header.
     ///     If a response contains the key that its request sent,
     ///     errors omit the server's text and say that it was withheld.
     ///     The model looks for the key after it decodes JSON escapes and percent-encoding,
@@ -241,8 +241,10 @@ public struct OpenAIEmbeddingModel: EmbeddingModel {
         var fields = HTTPFields()
         // The key is evaluated once,
         // so the response is screened for the key that this request sent.
+        // A blank key, such as one from an empty file, is no key:
+        // it can't authorize a request, and a screen for it would withhold any text with a space.
         let apiKey = tokenProvider()
-        if !apiKey.isEmpty {
+        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             fields[.authorization] = "Bearer \(apiKey)"
         }
         let request = HTTPRequest(

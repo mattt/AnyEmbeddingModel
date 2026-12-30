@@ -294,11 +294,15 @@
             }
         }
 
-        @Test("An empty key sends no Authorization header")
-        func emptyKey() async throws {
-            try await withServer(.vectors(dimension: 3)) { server, url in
-                let model = OpenAIEmbeddingModel(baseURL: url, apiKey: "", model: "m", dimension: 3)
-                _ = try await model.embed(["a"], for: .document)
+        @Test(
+            "An empty or blank key sends no Authorization header, and withholds no error text",
+            arguments: ["", " ", "\n", "\r\n", " \t\n "]
+        )
+        func blankKey(apiKey: String) async throws {
+            let body = "model not found\nuse another model"
+            try await withServer(.text(status: 404, body: body)) { server, url in
+                let (error, _) = await errorText(model(url, apiKey: apiKey))
+                #expect(transportFailure(error) == Failure(kind: .httpError, status: 404, body: body))
                 let request = try #require(server.requests.first)
                 #expect(request.headers["authorization"] == nil)
             }
