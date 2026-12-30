@@ -115,8 +115,7 @@ final class ModelLoader<Container: Sendable>: Sendable {
     ///   It ends when the load does, which can be after this call ends.
     func container(in scope: @escaping Scope = { try await $0() }) async throws -> Container {
         while true {
-            try Task.checkCancellation()
-            switch nextStep(scope) {
+            switch try nextStep(scope) {
             case .ready(let container):
                 return container
             case .wait(let task):
@@ -150,8 +149,13 @@ final class ModelLoader<Container: Sendable>: Sendable {
     }
 
     /// Returns the loaded value, or the running load, which it starts if there is none.
-    private func nextStep(_ scope: @escaping Scope) -> Step {
-        storage.withLock { storage -> Step in
+    ///
+    /// The check for cancellation is inside the lock.
+    /// Outside it, a caller could be cancelled after the check, and ``unload()`` could run,
+    /// and the caller would then start a load that no caller waits for.
+    private func nextStep(_ scope: @escaping Scope) throws -> Step {
+        try storage.withLock { storage -> Step in
+            try Task.checkCancellation()
             if let container = storage.container { return .ready(container) }
             if let task = storage.task {
                 storage.waiters += 1

@@ -353,6 +353,34 @@
             }
         }
 
+        /// The caller is cancelled near the time that it asks the loader for its next step,
+        /// so a check for cancellation outside the loader's lock fails some of the rounds.
+        @Test("Cancelling the only caller and then unloading leaves no load running")
+        func cancelThenUnload() async {
+            let clock = ContinuousClock()
+            var abandoned = 0
+            for round in 0 ..< 20_000 {
+                let loader = ModelLoader<Int> {
+                    try await Task.sleep(for: .seconds(60))
+                    return 1
+                }
+                let isRunning = TestLock(false)
+                let caller = Task.detached {
+                    isRunning.withLock { $0 = true }
+                    return try await loader.container()
+                }
+                while !isRunning.withLock({ $0 }) { await Task.yield() }
+                let end = clock.now + .nanoseconds(round % 3_000)
+                while clock.now < end {}
+                caller.cancel()
+                loader.unload()
+                _ = await caller.result
+                if loader.waiterCount > 0 { abandoned += 1 }
+                loader.unload()
+            }
+            #expect(abandoned == 0)
+        }
+
         @Test("A failure is reported, and the next call tries again")
         func retryAfterFailure() async throws {
             try await run {
