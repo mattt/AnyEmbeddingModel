@@ -67,6 +67,11 @@ public struct HTTPTransportError: Error, Sendable, CustomStringConvertible {
     }
 }
 
+extension HTTPTransportError: LocalizedError {
+    /// The same text as ``description``, so it shows nothing that `description` withholds.
+    public var errorDescription: String? { description }
+}
+
 /// What every transport's requests to a model's server are made of,
 /// written once on top of ``HTTPTransport/send(request:body:timeout:responseHandler:)``.
 extension HTTPTransport {

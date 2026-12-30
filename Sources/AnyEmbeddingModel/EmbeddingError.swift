@@ -1,3 +1,5 @@
+import Foundation
+
 /// An error that an embedding model throws.
 ///
 /// Check ``kind`` to decide what to do,
@@ -137,4 +139,9 @@ public struct EmbeddingError: Error, Hashable, Sendable, CustomStringConvertible
         if let message { description += ": \(message)" }
         return description
     }
+}
+
+extension EmbeddingError: LocalizedError {
+    /// The same text as ``description``.
+    public var errorDescription: String? { description }
 }
