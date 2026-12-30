@@ -28,6 +28,14 @@
     /// each embedding throws ``EmbeddingError/Kind/unavailable``,
     /// because a vector from the wrong method looks like a right one.
     ///
+    /// For the same reason, a model fails to load with that error
+    /// if its `modules.json` lists a module that this engine doesn't apply,
+    /// such as a dense layer after the pooling.
+    /// EmbeddingGemma's two dense layers are its projection head, which the engine applies.
+    /// The engine also rejects a module type that it doesn't know,
+    /// because that module can change the vectors.
+    /// A model without the file loads without this check.
+    ///
     /// Use a preset, such as ``bgeSmallEnglish``,
     /// to get the dimension and prefixes of a known model:
     ///
@@ -456,18 +464,24 @@
             self.loaderKey = key
             self.loader = LoaderRegistry.loader(for: key) {
                 let tokenizerLoader = #huggingFaceTokenizerLoader()
+                let container: EmbedderModelContainer
                 if let directory {
-                    return try await EmbedderModelFactory.shared.loadContainer(
+                    try Self.checkModules(in: directory)
+                    container = try await EmbedderModelFactory.shared.loadContainer(
                         from: directory,
                         using: tokenizerLoader
                     )
+                } else {
+                    let downloader = if let hub { #hubDownloader(hub) } else { #hubDownloader() }
+                    try await Self.checkModules(of: modelId, revision: revision, from: downloader)
+                    container = try await EmbedderModelFactory.shared.loadContainer(
+                        from: downloader,
+                        using: tokenizerLoader,
+                        configuration: ModelConfiguration(id: modelId, revision: revision)
+                    )
                 }
-                let downloader = if let hub { #hubDownloader(hub) } else { #hubDownloader() }
-                return try await EmbedderModelFactory.shared.loadContainer(
-                    from: downloader,
-                    using: tokenizerLoader,
-                    configuration: ModelConfiguration(id: modelId, revision: revision)
-                )
+                try await container.perform { context in try Self.checkModules(of: context) }
+                return container
             }
         }
 
@@ -739,9 +753,85 @@
             case is EmbeddingGemma2:
                 true
             case let model as EmbeddingGemma:
-                model.parameters().flattened().contains { key, _ in key.hasPrefix("dense.") }
+                appliedDenseCount(model) > 0
             default:
                 false
+            }
+        }
+
+        /// Returns the number of dense layers that `model` applies after the pooling.
+        ///
+        /// Only EmbeddingGemma has such layers, and only if its weights have them.
+        private static func appliedDenseCount(_ model: any MLXEmbedders.EmbeddingModel) -> Int {
+            guard let model = model as? EmbeddingGemma else { return 0 }
+            return model.parameters().flattened()
+                .count { key, _ in key.hasPrefix("dense.") && key.hasSuffix(".weight") }
+        }
+
+        /// Checks a Hub model's modules before the download of its weights.
+        ///
+        /// This check only saves a download, so it ignores a download that fails:
+        /// a model that is in the cache without these files still loads without a connection.
+        /// ``checkModules(of:)`` checks the files again after the load.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the engine can't apply a module.
+        static func checkModules(
+            of modelId: String,
+            revision: String,
+            from downloader: any Downloader
+        ) async throws {
+            let directory = try? await downloader.download(
+                id: modelId,
+                revision: revision,
+                matching: ["modules.json", "config.json"],
+                useLatest: false,
+                progressHandler: { _ in }
+            )
+            try Task.checkCancellation()
+            if let directory { try checkModules(in: directory) }
+        }
+
+        /// Checks the modules of a model in `directory` before the load of its weights.
+        ///
+        /// Only the weights show whether a Gemma 3 model has a projection head,
+        /// so this check accepts dense layers for that architecture,
+        /// and ``checkModules(of:)`` counts them after the load.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the engine can't apply a module.
+        static func checkModules(in directory: URL) throws(EmbeddingError) {
+            guard let modules = try SentenceTransformersModules(directory: directory) else { return }
+            let denseCount = try modules.denseCount()
+            guard denseCount > 0 else { return }
+            struct Configuration: Decodable {
+                let modelType: String
+
+                enum CodingKeys: String, CodingKey {
+                    case modelType = "model_type"
+                }
+            }
+            let file = directory.appendingPathComponent("config.json")
+            let decoder = JSONDecoder()
+            decoder.allowsJSON5 = true
+            // The load reports a configuration that is missing or can't be read.
+            guard let data = try? Data(contentsOf: file),
+                let configuration = try? decoder.decode(Configuration.self, from: data)
+            else { return }
+            // `MLXEmbedders` loads these types as `EmbeddingGemma`.
+            guard ["gemma3", "gemma3_text", "gemma3n"].contains(configuration.modelType) else {
+                throw SentenceTransformersModules.unappliedDense(denseCount)
+            }
+        }
+
+        /// Checks the modules of a loaded model, whose weights show the dense layers that it applies.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the engine can't apply a module.
+        static func checkModules(of context: EmbedderModelContext) throws(EmbeddingError) {
+            guard case .directory(let directory) = context.configuration.id,
+                let modules = try SentenceTransformersModules(directory: directory)
+            else { return }
+            let denseCount = try modules.denseCount()
+            guard denseCount == 0 || denseCount == appliedDenseCount(context.model) else {
+                throw SentenceTransformersModules.unappliedDense(denseCount)
             }
         }
 
@@ -902,6 +992,74 @@
                         + "and this package applies one of cls, mean, max, or lasttoken."
                 )
             }
+        }
+    }
+
+    /// The `modules.json` that Sentence Transformers writes,
+    /// which lists the modules that make a vector from a text, in order.
+    private struct SentenceTransformersModules {
+        private struct Module: Decodable {
+            let type: String
+        }
+
+        private let modules: [Module]
+
+        /// Reads the file, or returns `nil` if the directory doesn't have it.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the file can't be read.
+        init?(directory: URL) throws(EmbeddingError) {
+            let file = directory.appendingPathComponent("modules.json")
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+            do {
+                let decoder = JSONDecoder()
+                decoder.allowsJSON5 = true
+                modules = try decoder.decode([Module].self, from: Data(contentsOf: file))
+            } catch {
+                throw .unavailable("The model's modules.json can't be read: \(error)")
+            }
+        }
+
+        /// Returns the number of dense layers, which only some models apply.
+        ///
+        /// A type is the path of a Python class.
+        /// Versions of Sentence Transformers write different paths for one class,
+        /// such as `sentence_transformers.models.Pooling`
+        /// and `sentence_transformers.sentence_transformer.modules.pooling.Pooling`,
+        /// so this function compares the package and the class.
+        /// A class with the same name in another package can do something else.
+        ///
+        /// - Throws: ``EmbeddingError/Kind/unavailable`` for any other type.
+        ///   An unknown module can change the vector,
+        ///   and a vector without that change has the right size and is wrong.
+        func denseCount() throws(EmbeddingError) -> Int {
+            var count = 0
+            for type in modules.map(\.type) {
+                let path = type.split(separator: ".")
+                switch path.first == "sentence_transformers" ? path.last : nil {
+                case "Transformer", "Pooling", "Normalize":
+                    // The engine runs the model, pools its output, and normalizes each vector.
+                    break
+                case "Dropout":
+                    // Dropout changes values only during training.
+                    break
+                case "Dense":
+                    count += 1
+                default:
+                    throw .unavailable(
+                        "The model's modules.json lists \(type), which this package doesn't apply, "
+                            + "so the model's vectors could be wrong."
+                    )
+                }
+            }
+            return count
+        }
+
+        /// The error for a model that has dense layers and doesn't apply them.
+        static func unappliedDense(_ count: Int) -> EmbeddingError {
+            .unavailable(
+                "The model's modules.json lists a Dense layer after the pooling (\(count) in total), "
+                    + "which this package doesn't apply to this model, so the model's vectors would be wrong."
+            )
         }
     }
 

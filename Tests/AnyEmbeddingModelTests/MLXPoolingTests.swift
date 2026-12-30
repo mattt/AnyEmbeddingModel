@@ -332,6 +332,45 @@
             }
         }
 
+        @Test(
+            "A loaded model applies the dense layers that modules.json lists, or it is an error",
+            arguments: [(0, true), (1, false), (2, true), (3, false)]
+        )
+        func denseLayers(count: Int, isApplied: Bool) async throws {
+            let modules = ["Transformer", "Pooling"] + Array(repeating: "Dense", count: count) + ["Normalize"]
+            try await withModelDirectory(["modules.json": modulesJSON(modules)]) { directory in
+                func check(_ model: any MLXEmbedders.EmbeddingModel) throws {
+                    try MLXEmbeddingModel.checkModules(
+                        of: EmbedderModelContext(
+                            configuration: ModelConfiguration(directory: directory),
+                            model: model,
+                            tokenizer: ByteTokenizer(),
+                            pooling: Pooling(strategy: .mean)
+                        )
+                    )
+                }
+                let gemma = try embeddingGemma(hasProjection: true)
+                if isApplied {
+                    try check(gemma)
+                } else {
+                    let error = #expect(throws: EmbeddingError.self) { try check(gemma) }
+                    #expect(error?.kind == .unavailable)
+                }
+                // These models have no projection head, so they apply no dense layer.
+                for model in [try bert(), try embeddingGemma(hasProjection: false)]
+                    as [any MLXEmbedders.EmbeddingModel]
+                {
+                    if count == 0 {
+                        try check(model)
+                    } else {
+                        let error = #expect(throws: EmbeddingError.self) { try check(model) }
+                        #expect(error?.kind == .unavailable)
+                        #expect(error?.message?.contains("Dense") == true)
+                    }
+                }
+            }
+        }
+
         @Test("EmbeddingGemma 2 returns the vectors that the model pools")
         func embeddingGemma2Vectors() throws {
             let model = try embeddingGemma2()
