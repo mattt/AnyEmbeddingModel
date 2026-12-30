@@ -41,7 +41,9 @@
     /// If a task that waits for a load is cancelled, its call throws `CancellationError` at once.
     /// The download and the load continue, because other callers can share them,
     /// with the ``gpuMemory`` of the model that started them.
-    /// To cancel them too, call ``removeFromCache()``.
+    /// To stop the download too, cancel every task that waits for it,
+    /// and then call ``removeFromCache()``.
+    /// A load of weights that has started runs to its end, and its result isn't cached.
     ///
     /// ## Revisions
     ///
@@ -544,7 +546,10 @@
         ///
         /// - Throws: ``EmbeddingError/Kind/dimensionMismatch``
         ///   if the model produces vectors of another size than ``dimension``,
-        ///   or ``EmbeddingError/Kind/unavailable`` if the model's pooling method is unknown.
+        ///   ``EmbeddingError/Kind/unavailable`` for the reasons that `embed(_:for:)` lists,
+        ///   or an error from loading the model.
+        ///   This method embeds a text with the document prefix,
+        ///   so it can succeed for a model that throws for a query.
         public func prewarm() async throws {
             _ = try await embed(["dimension check"], for: .document)
         }
@@ -563,7 +568,7 @@
         /// if the load ends before the cancellation stops it,
         /// the caller receives that load's result, which isn't cached;
         /// otherwise, the caller loads the weights again, and that result is cached.
-        /// To stop a caller, cancel its task.
+        /// To stop a download, cancel the tasks that wait for it, and then call this method.
         /// The next embedding also loads the weights again.
         public func removeFromCache() async {
             loader.unload()
@@ -585,8 +590,13 @@
         ///
         /// A batch larger than ``maximumBatchSize`` runs in several groups, one after another.
         ///
-        /// - Throws: ``EmbeddingError/Kind/unavailable`` if the model's pooling method is unknown,
-        ///   another ``EmbeddingError``, or an error from loading the model.
+        /// - Throws: ``EmbeddingError/Kind/unavailable``
+        ///   if the model's pooling method is unknown,
+        ///   if a file that describes the model's pooling or modules can't be read,
+        ///   if the model needs a pooling method, a combination of methods, or a module
+        ///   that the package doesn't apply,
+        ///   or if the model leaves the prefix for `purpose` out of the pooling and the package can't;
+        ///   another ``EmbeddingError``; or an error from loading the model.
         public func embed(_ texts: [String], for purpose: EmbeddingPurpose) async throws -> [[Float]] {
             try Vectors.validate(texts)
             guard !texts.isEmpty else { return [] }

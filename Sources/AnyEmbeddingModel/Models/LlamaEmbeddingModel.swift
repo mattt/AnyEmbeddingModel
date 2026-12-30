@@ -63,13 +63,14 @@
     /// and keep it loaded until they release it,
     /// but the load doesn't put the model back in the cache.
     ///
-    /// To be certain that the assertion can't happen,
+    /// To prevent the assertion for a model that has finished loading,
     /// set the environment variable `GGML_METAL_NO_RESIDENCY` to any value
     /// before the first model loads,
     /// in the process's environment or with `setenv` before the first request,
     /// because the model starts the llama.cpp backend at the first load.
     /// llama.cpp's Metal backend then doesn't use residency sets,
-    /// so a process exits normally even with a model loaded on the GPU.
+    /// so a process exits normally with a loaded model on the GPU.
+    /// It can still crash if it exits while a load is running.
     /// The cost is that the system can reclaim a model's GPU memory
     /// while the GPU is idle, and the next request waits for it again.
     /// This package doesn't set the variable.
@@ -318,7 +319,10 @@
             }
         }
 
-        /// Removes this model's weights from the shared cache and cancels any load in progress.
+        /// Removes this model's weights from the shared cache.
+        ///
+        /// This method doesn't stop a load that is running.
+        /// The load continues, and its result isn't cached.
         ///
         /// The removal applies to every copy of this model,
         /// including copies that exist already.
@@ -328,8 +332,7 @@
             loader.unload()
         }
 
-        /// Removes the weights of every llama.cpp embedding model from the shared cache
-        /// and cancels every load in progress.
+        /// Removes the weights of every llama.cpp embedding model from the shared cache.
         ///
         /// Models that exist already observe the removal,
         /// and their next embedding loads the weights again.
@@ -343,6 +346,10 @@
         /// and the callers that already wait for it still receive its model
         /// and keep it loaded until they release it,
         /// but the load doesn't put the model back in the cache.
+        ///
+        /// The end of a cancelled ``prewarm()`` or embedding doesn't mean that its load has ended.
+        /// Before you call this method,
+        /// call ``prewarm()`` in a task that isn't cancelled, which waits for that load.
         /// The package's exit handler is best effort; see ``LlamaEmbeddingModel``.
         public static func removeAllFromCache() async {
             LlamaLoaderRegistry.unloadAll()

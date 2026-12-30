@@ -43,7 +43,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.1.1")
+    .package(url: "https://github.com/mattt/AnyEmbeddingModel.git", from: "0.2.0")
 ]
 ```
 
@@ -61,7 +61,7 @@ Each trait adds a feature and its dependencies:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyEmbeddingModel.git",
-    from: "0.1.1",
+    from: "0.2.0",
     traits: ["MLX"]
 )
 ```
@@ -186,6 +186,10 @@ or add the original model's file to a local copy and load that directory.
 > EmbeddingGemma's vectors from those versions are wrong,
 > and so are those of a model with an unknown pooling method or an ignored file,
 > unless the pooling that they used was right by chance.
+> With a prefix, the vectors of a model whose file sets `include_prompt` to `false` are also wrong
+> for CLS, mean, and max pooling.
+> The vectors of any other model with a Dense layer after the pooling are wrong too,
+> and this version throws an error if the model's `modules.json` lists the layer.
 > Embed those texts again.
 > The four presets still produce the same vectors,
 > but the identifier of every MLX model changed,
@@ -197,7 +201,9 @@ or `MLXEmbeddingModel.removeAllFromCache()` to release every model's weights.
 The next embedding loads them again.
 Cancelling a task that waits for a load ends the wait at once,
 but the download and the load continue, because other callers can share them.
-Remove the model from the cache to cancel its load too.
+To stop the download, first cancel every task that waits for it,
+and then call `removeFromCache()`.
+A caller that still waits when you remove the model can start the load again.
 
 While a model loads or embeds,
 MLX keeps freed GPU buffers in a cache for reuse, up to a limit.
@@ -330,11 +336,20 @@ and the callers that already wait for it still receive its model
 and keep it loaded until they release it,
 but the load doesn't put the model back in the cache.
 
-To be certain that the assertion can't happen,
+The end of a cancelled `prewarm()` or `embed` doesn't mean that the load has ended,
+because the call returns at once and the load continues.
+Before you remove the model from the cache,
+call `prewarm()` in a task that isn't cancelled, which waits for that load.
+Then call `LlamaEmbeddingModel.removeAllFromCache()` and exit.
+`removeFromCache()` doesn't stop a running load either; it only discards the result.
+
+To prevent the assertion for a model that has finished loading,
 set the environment variable `GGML_METAL_NO_RESIDENCY` to any value
 before the first model loads.
 llama.cpp's Metal backend then doesn't use residency sets,
-so a process exits normally even with a model loaded on the GPU.
+so a process exits normally with a loaded model on the GPU.
+It can still crash if it exits while a load is running,
+so finish every load first.
 Set it in the process's environment,
 or call `setenv("GGML_METAL_NO_RESIDENCY", "1", 1)`
 before the first embedding or `prewarm()`,
@@ -426,6 +441,8 @@ A transport must not follow a redirect that changes the scheme, host, or port.
 The package's `URLSession` transport, and the AsyncHTTPClient client
 that `makeDefaultTransport()` returns, follow no such redirect:
 they return it as an error response, so the API key and the texts stay with the server.
+Of these two, only the `URLSession` transport follows a redirect to the same scheme, host, and port.
+The default transport with the `AsyncHTTPClient` trait follows no redirect at all.
 An `HTTPClient` that you pass yourself follows redirects as its configuration says.
 It never resends the body to another server,
 but it can follow a redirect that drops the body, such as a 303,
@@ -444,6 +461,12 @@ with the response and its body.
 - The OpenAI backend sends text without truncation;
   the server determines how to handle long input.
 - The MLX and llama.cpp backends do not produce shorter vectors from Matryoshka models.
+- The MLX backend applies no Dense layer after the pooling, except in EmbeddingGemma.
+  If a model's `modules.json` lists such a layer, or a module that the package doesn't know,
+  `prewarm()` and `embed` throw `EmbeddingError` with the kind `unavailable`.
+  Without that file, the package can't detect the layer, and the vectors are wrong.
+- EmbeddingGemma was tested only as `mlx-community/embeddinggemma-300m-4bit`.
+  A repository in the format of `google/embeddinggemma-300m` doesn't load.
 - The llama.cpp backend loads only local files,
   and it uses the pooling type in the file.
 
